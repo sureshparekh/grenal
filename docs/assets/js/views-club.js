@@ -4,7 +4,7 @@ import { GREMIO, INTER, teamForm } from './api.js';
 import { fanChart, positionChart, lineChart } from './charts.js';
 import { esc, crest, teamName, rawName, formChips, tiles, matchCard, card, loading, clubColor, zoneLabel, legend } from './ui.js';
 import { matchInsight, stakesInsight, outlookInsight, formInsight, luckInsight, runInInsight, rivalryInsight, raceInsight, insightCard } from './insights.js';
-import { matchPreview, renderPreview, fmtWhen } from './analysis.js';
+import { matchPreview, renderPreviewSummary, fmtWhen, recentResults } from './analysis.js';
 import { getLang } from './i18n.js';
 
 const L2 = (en, pt) => (getLang() === 'pt' ? pt : en);
@@ -122,6 +122,19 @@ function strengthTiles(S, id) {
   ]));
 }
 
+// Context for a match preview: both clubs' recent league results and their recent meetings.
+export function previewCtx(S, m, teams) {
+  const season = S.bra?.standings?.season;
+  const league = (S.bra?.matches || []).filter(x => x.season === season);
+  const pool = new Map();
+  for (const x of [...(S.bra?.matches || []), ...Object.values(S.clubs).flatMap(c => c?.events || [])]) {
+    if (x.done && [x.h, x.a].includes(m.h) && [x.h, x.a].includes(m.a)) pool.set(x.id, x);
+  }
+  const h2h = [...pool.values()].sort((a, b) => Date.parse(b.date) - Date.parse(a.date))
+    .map(x => ({ date: x.date, hn: rawName(teams, x.h), an: rawName(teams, x.a), hg: x.hg, ag: x.ag }));
+  return { recentH: recentResults(league, teams, m.h), recentA: recentResults(league, teams, m.a), h2h };
+}
+
 // All of a club's matches (every competition), live copies preferred.
 export function clubMatches(S, id) {
   const sched = S.clubs[id];
@@ -189,11 +202,11 @@ export function clubsView(S, arg = 'gremio') {
   const res = S.braRes;
   const nm = nextMatch(S, id);
   const teams = { ...(S.clubs[id]?.teams || {}), ...S.bra.teams };
-  const pv = nm && nm.state !== 'in' && res?.preds?.[nm.id] ? matchPreview(nm, res.preds[nm.id], teams) : null;
+  const pv = nm && nm.state !== 'in' && res?.preds?.[nm.id] ? matchPreview(nm, res.preds[nm.id], teams, previewCtx(S, nm, teams)) : null;
   return `${head}
     <div class="grid" style="gap:16px">
       ${clubHeader(S, id)}
-      ${pv ? renderPreview(pv, { title: L2('Next match', 'Próximo jogo'), sub: fmtWhen(nm), href: `#match/${encodeURIComponent(nm.lg || 'bra.1')}/${encodeURIComponent(nm.id)}` }) : ''}
+      ${pv ? renderPreviewSummary(pv, { title: L2('Next match', 'Próximo jogo'), sub: fmtWhen(nm), href: `#match/${encodeURIComponent(nm.lg || 'bra.1')}/${encodeURIComponent(nm.id)}` }) : ''}
       ${insightCard(L2('Season analysis', 'Análise da temporada'), clubInsightItems(S, id))}
       ${card(esc(t('seasonOutlook')), res?.sim ? esc(tf('seasonOutlookSub', { n: num(res.sim.sims), left: res.remaining?.[id] ?? '' })) : '', outlookTiles(S, id))}
       <div class="grid g2">${matchSection(S, 'upcoming', [id])}${matchSection(S, 'previous', [id])}</div>

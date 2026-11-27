@@ -7,6 +7,7 @@
 // site ships a snapshot and the browser only replays what happened since.
 
 import { cityKm } from './geo.js';
+import { shotXg } from './shots.js';
 
 const DAY = 864e5;
 const HL = { team: 8, form: 5, player: 6, league: 200 };       // half-lives in matches
@@ -29,7 +30,7 @@ function newTeam(id, lg) {
   };
 }
 function newPlayer(id, team, name, pos) {
-  return { id, team, name, pos, o: 0, d: 0, min: null, ga90: null, sh90: null, apps: [], yc: 0, ycSeason: null, susp: 0, starts: 0 };
+  return { id, team, name, pos, o: 0, d: 0, min: null, ga90: null, sh90: null, xg90: null, apps: [], yc: 0, ycSeason: null, susp: 0, starts: 0 };
 }
 
 export const FEATURES = [
@@ -42,18 +43,19 @@ export const FEATURES = [
   'h2h_gd', 'h2h_n', 'lg_goals', 'lg_home',
   't_xi_off', 'o_xi_def', 't_xi_vs_usual', 'o_xi_vs_usual', 't_missing', 'o_missing', 't_xi_changes', 'o_xi_changes',
   't_xi_ga90', 'o_xi_ga90', 't_xi_sh90', 't_gk_change', 'o_gk_change', 't_fatigue', 'o_fatigue', 't_susp', 'o_susp',
+  't_xi_xg90', 'o_xi_xg90', 't_xg_real', 'o_xga_real',
 ];
 
 // Feature groups, used to explain predictions ("what moved the forecast").
 export const GROUPS = {
   strength: ['t_elo', 'o_elo', 'elo_diff', 'pi_gd', 't_att', 'o_def', 'rating_lambda', 'lg_goals', 'lg_home'],
-  chances: ['t_gf', 't_ga', 'o_gf', 'o_ga', 't_xg', 't_xga', 'o_xg', 'o_xga', 't_sot', 'o_sota', 't_sh', 'o_sha', 't_cor', 'o_cora', 't_pos', 't_fin', 'o_fin_a'],
+  chances: ['t_gf', 't_ga', 'o_gf', 'o_ga', 't_xg', 't_xga', 'o_xg', 'o_xga', 't_sot', 'o_sota', 't_sh', 'o_sha', 't_cor', 'o_cora', 't_pos', 't_fin', 'o_fin_a', 't_xg_real', 'o_xga_real'],
   form: ['t_ppg5', 't_ppg10', 'o_ppg5', 'o_ppg10', 't_ppg_venue', 'o_ppg_venue', 'h2h_gd', 'h2h_n'],
   venue: ['is_home', 'neutral', 't_travel', 'o_travel'],
   schedule: ['t_rest', 'o_rest', 't_g14', 'o_g14', 't_g30', 'o_g30', 't_fatigue', 'o_fatigue'],
   stakes: ['t_rank', 'o_rank', 't_gap_rel', 'o_gap_rel', 't_gap_top', 'o_gap_top', 'progress', 't_new', 'o_new'],
   lineup: ['t_xi_off', 'o_xi_def', 't_xi_vs_usual', 'o_xi_vs_usual', 't_missing', 'o_missing', 't_xi_changes', 'o_xi_changes',
-    't_xi_ga90', 'o_xi_ga90', 't_xi_sh90', 't_gk_change', 'o_gk_change', 't_susp', 'o_susp'],
+    't_xi_ga90', 'o_xi_ga90', 't_xi_sh90', 't_gk_change', 'o_gk_change', 't_susp', 'o_susp', 't_xi_xg90', 'o_xi_xg90'],
 };
 
 export class Engine {
@@ -62,6 +64,15 @@ export class Engine {
   }
   static fromJSON(o) { return Object.assign(new Engine(), o); }
   toJSON() { return { teams: this.teams, players: this.players, leagues: this.leagues, h2h: this.h2h, asOf: this.asOf, seen: this.seen }; }
+  // Shot-quality model (docs/model/xg.json); set by the caller, not part of the saved state.
+  setXg(model) { Object.defineProperty(this, 'xgModel', { value: model, enumerable: false, writable: true }); }
+  // Real expected goals of one match from its parsed shots: { [teamId]: xG } or null.
+  matchXg(detail) {
+    if (!this.xgModel || !detail?.shots?.length) return null;
+    const out = {};
+    for (const s of detail.shots) if (s.teamId) out[s.teamId] = (out[s.teamId] || 0) + shotXg(this.xgModel, s);
+    return out;
+  }
 
   team(id, lg) {
     let t = this.teams[id];
@@ -140,7 +151,7 @@ export class Engine {
       vsUsual: mean(xi.map(id => val(P(id)))) - mean(usual.map(id => val(P(id)))),
       missing: missingShare,
       changes: t?.xi?.length ? xi.filter(id => !t.xi.includes(id)).length : NaN_,
-      ga90: mean(known.map(p => p.ga90 ?? 0)), sh90: mean(known.map(p => p.sh90 ?? 0)),
+      ga90: mean(known.map(p => p.ga90 ?? 0)), sh90: mean(known.map(p => p.sh90 ?? 0)), xg90: mean(known.map(p => p.xg90 ?? 0)),
       gkChange: t?.gk && xi.length ? (xi.includes(t.gk) ? 0 : 1) : NaN_,
       fatigue, susp: usual.filter(id => P(id)?.susp).length,
     };
@@ -192,6 +203,7 @@ export class Engine {
         t_xi_ga90: luT?.ga90 ?? NaN_, o_xi_ga90: luO?.ga90 ?? NaN_, t_xi_sh90: luT?.sh90 ?? NaN_,
         t_gk_change: luT?.gkChange ?? NaN_, o_gk_change: luO?.gkChange ?? NaN_, t_fatigue: luT?.fatigue ?? NaN_, o_fatigue: luO?.fatigue ?? NaN_,
         t_susp: luT?.susp ?? NaN_, o_susp: luO?.susp ?? NaN_,
+        t_xi_xg90: luT?.xg90 ?? NaN_, o_xi_xg90: luO?.xg90 ?? NaN_, t_xg_real: T.xgR ?? NaN_, o_xga_real: O.xgaR ?? NaN_,
       };
     };
     return {
@@ -230,11 +242,15 @@ export class Engine {
     L.goals = ew(L.goals, hg + ag, HL.league); L.home = ew(L.home, hg - ag, HL.league); L.n++;
     // Team chance-creation profile (shots, shots on target, a simple expected-goals proxy).
     const st = m.ts || {}, sh_ = st[m.h] || {}, sa_ = st[m.a] || {};
-    const xg = s => (s.shotsOnTarget != null && s.totalShots != null ? XG_SOT * s.shotsOnTarget + XG_OFF * Math.max(0, s.totalShots - s.shotsOnTarget) : NaN_);
-    const side = (T, f, a, gf, ga, home) => {
+    // Real shot-quality xG when play-by-play is available, else a shots / shots-on-target estimate.
+    const real = this.matchXg(detail);
+    const xg = (s, id) => (real && real[id] != null ? real[id] : s.shotsOnTarget != null && s.totalShots != null ? XG_SOT * s.shotsOnTarget + XG_OFF * Math.max(0, s.totalShots - s.shotsOnTarget) : NaN_);
+    const side = (T, f, a, gf, ga, home, id, oid) => {
       T.gf = ew(T.gf, gf, HL.team); T.ga = ew(T.ga, ga, HL.team);
-      if (!isNaN(xg(f))) { T.xg = ew(T.xg, xg(f), HL.team); T.fin = ew(T.fin, gf - xg(f), HL.team * 2); }
-      if (!isNaN(xg(a))) { T.xga = ew(T.xga, xg(a), HL.team); T.finA = ew(T.finA, ga - xg(a), HL.team * 2); }
+      const xf = xg(f, id), xa = xg(a, oid);
+      if (!isNaN(xf)) { T.xg = ew(T.xg, xf, HL.team); T.fin = ew(T.fin, gf - xf, HL.team * 2); }
+      if (!isNaN(xa)) { T.xga = ew(T.xga, xa, HL.team); T.finA = ew(T.finA, ga - xa, HL.team * 2); }
+      if (real) { T.xgR = ew(T.xgR, real[id] || 0, HL.team); T.xgaR = ew(T.xgaR, real[oid] || 0, HL.team); }
       if (f.totalShots != null) T.sh = ew(T.sh, f.totalShots, HL.team);
       if (a.totalShots != null) T.sha = ew(T.sha, a.totalShots, HL.team);
       if (f.shotsOnTarget != null) T.sot = ew(T.sot, f.shotsOnTarget, HL.team);
@@ -247,7 +263,7 @@ export class Engine {
       if (home) T.ppgH = ew(T.ppgH, pts, HL.form); else T.ppgA = ew(T.ppgA, pts, HL.form);
       T.nLg++;
     };
-    side(H, sh_, sa_, hg, ag, true); side(A, sa_, sh_, ag, hg, false);
+    side(H, sh_, sa_, hg, ag, true, m.h, m.a); side(A, sa_, sh_, ag, hg, false, m.a, m.h);
     if (m.city && !m.neutral) H.homeCities[m.city] = (H.homeCities[m.city] || 0) + 1;
     // League table for stakes.
     if (m.season != null) {
@@ -264,11 +280,42 @@ export class Engine {
     if (this.h2h[hk].length > 5) this.h2h[hk].shift();
     this.appearance(m.h, m.date); this.appearance(m.a, m.date);
     if (detail?.players?.length) this.updatePlayers(m, detail, lh, la);
+    if (detail?.events) this.updateGameState(m, detail);
+  }
+
+  // Season game-state record from minute-level events (for the written analysis, not a model input):
+  // goals by 15-minute period, results after scoring / conceding first, leads lost, comebacks, clean sheets.
+  updateGameState(m, d) {
+    const season = m.season ?? new Date(m.date).getUTCFullYear();
+    const goals = d.events.filter(e => e.k === 'goal' && e.min != null && e.team).sort((a, b) => a.min - b.min);
+    for (const [side, opp] of [[m.h, m.a], [m.a, m.h]]) {
+      const T = this.teams[side];
+      if (!T) continue;
+      if (!T.gs || T.gs.season !== season) T.gs = { season, n: 0, gf: [0, 0, 0, 0, 0, 0], ga: [0, 0, 0, 0, 0, 0], cs: 0, fts: 0, sf: [0, 0, 0], cf: [0, 0, 0], leadLost: 0, comeback: 0 };
+      const g = T.gs, mine = side === m.h ? m.hg : m.ag, theirs = side === m.h ? m.ag : m.hg;
+      g.n++;
+      if (!theirs) g.cs++;
+      if (!mine) g.fts++;
+      let led = false, trailed = false, diff = 0;
+      for (const e of goals) {
+        const b = Math.min(5, Math.floor(Math.min(e.min, 90) / 15));
+        if (e.team === side) { g.gf[b]++; diff++; } else if (e.team === opp) { g.ga[b]++; diff--; }
+        if (diff > 0) led = true;
+        if (diff < 0) trailed = true;
+      }
+      const res = mine > theirs ? 0 : mine === theirs ? 1 : 2;        // index: win / draw / loss
+      if (goals.length) (goals[0].team === side ? g.sf : g.cf)[res]++;
+      if (led && res !== 0) g.leadLost++;
+      if (trailed && res !== 2) g.comeback++;
+    }
   }
 
   // ---- player ratings: on-pitch goal contribution per stint (regularised plus-minus) ----
   updatePlayers(m, d, lh, la) {
     const ts = Date.parse(m.date), end = d.end || 90;
+    // Player xG this match, matched by name from the play-by-play.
+    let xgBy = null;
+    if (this.xgModel && d.shots?.length) { xgBy = {}; for (const s of d.shots) if (s.player) xgBy[s.player] = (xgBy[s.player] || 0) + shotXg(this.xgModel, s); }
     const season = m.season ?? new Date(m.date).getUTCFullYear();
     for (const p of d.players) {
       let P = this.players[p.id];
@@ -281,6 +328,7 @@ export class Engine {
         const per90 = 90 / Math.max(mins, 20);
         P.ga90 = ew(P.ga90, (p.g + p.a) * per90, HL.player);
         P.sh90 = ew(P.sh90, p.sh * per90, HL.player);
+        if (xgBy) P.xg90 = ew(P.xg90, (xgBy[p.n] || 0) * per90, HL.player);
         if (p.s) P.starts++;
       }
       // Suspensions: red card → next match; Brazilian rule of 3 yellow cards → next match.

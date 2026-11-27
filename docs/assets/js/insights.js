@@ -23,8 +23,8 @@ export function matchInsight(m, teams, pred, prior, model) {
     const res = k === 'pD' ? (PT() ? 'o empate' : 'a draw') : PT() ? `a vitória ${d(teams, k === 'pH' ? m.h : m.a)}` : `${nm(teams, k === 'pH' ? m.h : m.a)} winning`;
     const verdict = p < 0.25 ? (PT() ? 'foi uma zebra' : 'this was an upset') : p >= 0.45 ? (PT() ? 'foi o resultado esperado' : 'this was the expected result') : (PT() ? 'foi um resultado plausível, mas não o favorito' : 'a plausible result, but not the favourite outcome');
     out.push(item('tagResult', PT()
-      ? `${H} ${m.hg}–${m.ag} ${A}. Antes do jogo, o modelo dava ${pct(p)} de chance para ${res} — ${verdict}. O favorito era ${o(teams, fav)}, com ${pct(favP)}.`
-      : `${H} ${m.hg}–${m.ag} ${A}. Before kick-off the model gave ${res} a ${pct(p)} chance — ${verdict}. The favourite was ${nm(teams, fav)} at ${pct(favP)}.`));
+      ? `${H} ${m.hg}–${m.ag} ${A}. Antes do jogo, o modelo dava ${pct(p)} de chance para ${res}: ${verdict}. O favorito era ${o(teams, fav)}, com ${pct(favP)}.`
+      : `${H} ${m.hg}–${m.ag} ${A}. Before kick-off the model gave ${res} a ${pct(p)} chance: ${verdict}. The favourite was ${nm(teams, fav)} at ${pct(favP)}.`));
     return out;
   }
   if (!pred) return out;
@@ -59,11 +59,11 @@ export function matchInsight(m, teams, pred, prior, model) {
   if (pred.neutral && !m.neutral) {
     const ngap = pred.neutral.pH - pred.neutral.pA;
     let why;
-    if (Math.abs(ngap) < 0.06 && Math.abs(gap) >= 0.07) why = PT() ? `Em campo neutro os dois seriam quase iguais (${pct(pred.neutral.pH)} x ${pct(pred.neutral.pA)}) — o favoritismo ${d(teams, m.h)} vem do mando de campo, não do elenco.` : `On a neutral pitch the sides would be almost level (${pct(pred.neutral.pH)} vs ${pct(pred.neutral.pA)}) — ${H}’s edge comes from playing at home, not from a stronger squad.`;
+    if (Math.abs(ngap) < 0.06 && Math.abs(gap) >= 0.07) why = PT() ? `Em campo neutro os dois seriam quase iguais (${pct(pred.neutral.pH)} x ${pct(pred.neutral.pA)}). O favoritismo ${d(teams, m.h)} vem do mando de campo, não do elenco.` : `On a neutral pitch the sides would be almost level (${pct(pred.neutral.pH)} vs ${pct(pred.neutral.pA)}). ${H}’s edge comes from playing at home, not from a stronger squad.`;
     else if (ngap < -0.06 && gap >= 0) why = Math.abs(gap) < 0.07
       ? (PT() ? `Em campo neutro ${o(teams, m.a)} seria favorito (${pct(pred.neutral.pA)} x ${pct(pred.neutral.pH)}); jogar em casa é o que deixa o confronto equilibrado.` : `On a neutral pitch ${A} would be favourites (${pct(pred.neutral.pA)} vs ${pct(pred.neutral.pH)}); playing at home is what levels the contest for ${H}.`)
       : (PT() ? `${O(teams, m.a)} tem o time mais forte segundo as notas do modelo, mas o fator casa é suficiente para inverter o favoritismo.` : `${A} rate as the stronger side, but home advantage is enough to tip the odds toward ${H}.`);
-    else if (Math.abs(ngap) >= 0.06) { const s = ngap > 0 ? m.h : m.a; why = PT() ? `Mesmo em campo neutro ${o(teams, s)} seria favorito (${pct(Math.max(pred.neutral.pH, pred.neutral.pA))}) — a diferença é de qualidade, e o mando ${gap * ngap > 0 ? 'só reforça' : 'reduz'} isso.` : `Even on a neutral pitch ${nm(teams, s)} would be favourites (${pct(Math.max(pred.neutral.pH, pred.neutral.pA))}) — this is about quality, and the venue ${gap * ngap > 0 ? 'only adds to it' : 'narrows it'}.`; }
+    else if (Math.abs(ngap) >= 0.06) { const s = ngap > 0 ? m.h : m.a; why = PT() ? `Mesmo em campo neutro ${o(teams, s)} seria favorito (${pct(Math.max(pred.neutral.pH, pred.neutral.pA))}). A diferença é de qualidade, e o mando ${gap * ngap > 0 ? 'só reforça' : 'reduz'} isso.` : `Even on a neutral pitch ${nm(teams, s)} would be favourites (${pct(Math.max(pred.neutral.pH, pred.neutral.pA))}). This is about quality, and the venue ${gap * ngap > 0 ? 'only adds to it' : 'narrows it'}.`; }
     if (why) out.push(item('tagMatch', why));
   }
   const s = pred.top?.[0], s2 = pred.top?.[1];
@@ -102,12 +102,12 @@ export function outlookInsight(id, teams, table, sim, remaining, trend) {
     : `${T} are ${gapTxt}, with ${row.pts} points from ${row.gp} games and ${left} still to play.`));
   if (sim.safety && left > 0) {
     const need = Math.max(0, sim.safety.p50 + 1 - row.pts), req = need / left;
-    const cmp = req > ppg + 0.1 ? (PT() ? `bem acima do ritmo atual de ${num(ppg, 2)} por jogo — será preciso melhorar` : `well above their current pace of ${num(ppg, 2)} per game — they need to improve`)
-      : req < ppg - 0.1 ? (PT() ? `abaixo do ritmo atual de ${num(ppg, 2)} por jogo — manter o nível deve bastar` : `below their current pace of ${num(ppg, 2)} per game — keeping this level should be enough`)
+    const cmp = req > ppg + 0.1 ? (PT() ? `bem acima do ritmo atual de ${num(ppg, 2)} por jogo, então será preciso melhorar` : `well above their current pace of ${num(ppg, 2)} per game, so they need to improve`)
+      : req < ppg - 0.1 ? (PT() ? `abaixo do ritmo atual de ${num(ppg, 2)} por jogo, então manter o nível deve bastar` : `below their current pace of ${num(ppg, 2)} per game, so keeping this level should be enough`)
       : (PT() ? `praticamente o ritmo atual de ${num(ppg, 2)} por jogo` : `roughly their current pace of ${num(ppg, 2)} per game`);
     out.push(item('tagOutlook', PT()
-      ? `Nas simulações, o 16º colocado termina normalmente com ${sim.safety.p50} pontos (entre ${sim.safety.p10} e ${sim.safety.p90} em 80% dos casos). Para superar essa marca, ${o(teams, id)} precisa de cerca de ${pts(need)} — ${num(req, 2)} por jogo, ${cmp}.`
-      : `In the simulations the 16th-placed club usually finishes on ${sim.safety.p50} points (between ${sim.safety.p10} and ${sim.safety.p90} in 80% of runs). To beat that, ${T} need about ${need} more ${need === 1 ? 'point' : 'points'} — ${num(req, 2)} per game, ${cmp}.`));
+      ? `Nas simulações, o 16º colocado termina normalmente com ${sim.safety.p50} pontos (entre ${sim.safety.p10} e ${sim.safety.p90} em 80% dos casos). Para superar essa marca, ${o(teams, id)} precisa de cerca de ${pts(need)}, ou ${num(req, 2)} por jogo, ${cmp}.`
+      : `In the simulations the 16th-placed club usually finishes on ${sim.safety.p50} points (between ${sim.safety.p10} and ${sim.safety.p90} in 80% of runs). To beat that, ${T} need about ${need} more ${need === 1 ? 'point' : 'points'}, or ${num(req, 2)} per game, ${cmp}.`));
   }
   out.push(item('tagOutlook', PT()
     ? `Resultado das ${num(sim.sims)} simulações: ${o(teams, id)} é rebaixado em ${pct(zr)} delas e termina, em média, com ${num(s.xPts)} pontos.`
@@ -155,8 +155,8 @@ export function luckInsight(id, teams, matches, prior, season) {
   if (n < 8) return [];
   const diff = pts - xp, T = nm(teams, id);
   const verdict = Math.abs(diff) < 2.5 ? (PT() ? 'O desempenho está praticamente dentro do esperado.' : 'Their results are almost exactly what the odds suggested.')
-    : diff > 0 ? (PT() ? `Está ${num(diff, 1)} pontos acima do esperado — os resultados foram melhores do que o futebol apresentado sugeria.` : `That is ${num(diff, 1)} points above expectation — results have outrun the underlying quality.`)
-    : (PT() ? `Está ${num(-diff, 1)} pontos abaixo do esperado — há algum azar no meio, e o modelo espera uma recuperação parcial.` : `That is ${num(-diff, 1)} points below expectation — some bad luck is involved, and the model expects partial recovery.`);
+    : diff > 0 ? (PT() ? `Está ${num(diff, 1)} pontos acima do esperado: os resultados foram melhores do que o futebol apresentado sugeria.` : `That is ${num(diff, 1)} points above expectation: results have outrun the underlying quality.`)
+    : (PT() ? `Está ${num(-diff, 1)} pontos abaixo do esperado: há algum azar no meio, e o modelo espera uma recuperação parcial.` : `That is ${num(-diff, 1)} points below expectation: some bad luck is involved, and the model expects partial recovery.`);
   return [item('tagLuck', PT()
     ? `Somando as probabilidades pré-jogo de cada partida, um time na situação ${d(teams, id)} teria feito cerca de ${num(xp, 1)} pontos em ${n} jogos; ${o(teams, id)} fez ${pts}. ${verdict}`
     : `Adding up the pre-match odds of each game, a side in ${T}’s position would have collected about ${num(xp, 1)} points from ${n} games; ${T} have ${pts}. ${verdict}`)];

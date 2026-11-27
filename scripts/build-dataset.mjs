@@ -36,7 +36,13 @@ async function main() {
     for (const e of d.events) (SITE_LEAGUES.has(d.lg) && TRAIN_LEAGUES[d.lg] != null ? league : cups).push({ ...e, lg: d.lg });
   }
   const sumFiles = new Set(await readdir(join(RAW, 'summary')));
-  const detailOf = async id => (sumFiles.has(`${id}.json`) ? JSON.parse(await readFile(join(RAW, 'summary', `${id}.json`), 'utf8')) : null);
+  const shotFiles = new Set(await readdir(join(RAW, 'shots')).catch(() => []));
+  const detailOf = async id => {
+    if (!sumFiles.has(`${id}.json`)) return null;
+    const d = JSON.parse(await readFile(join(RAW, 'summary', `${id}.json`), 'utf8'));
+    if (shotFiles.has(`${id}.json`)) d.shots = JSON.parse(await readFile(join(RAW, 'shots', `${id}.json`), 'utf8')).shots;
+    return d;
+  };
 
   // One timeline: league matches (features + learning) and cup matches (rest/congestion only).
   const seen = new Set();
@@ -45,6 +51,7 @@ async function main() {
     .sort((p, q) => Date.parse(p.e.date) - Date.parse(q.e.date));
 
   const eng = new Engine();
+  try { eng.setXg(JSON.parse(await readFile(join(ROOT, 'docs', 'model', 'xg.json'), 'utf8'))); } catch { console.warn('No xG model yet: using the shots-based estimate.'); }
   const head = ['id', 'date', 'lg', 'season', 'team', 'opp', 'goals', 'opp_goals', 'has_detail', 'p_home', 'p_draw', 'p_away', ...FEATURES];
   const rows = [head.join(',')];
   const inplay = ['id,lg,team,is_home,minute,goals,score_diff,red_diff,base_lambda'];

@@ -1,0 +1,50 @@
+{
+ "features": [
+  "loc_penalty",
+  "loc_very_close",
+  "loc_six_yard",
+  "loc_difficult_angle",
+  "loc_centre_box",
+  "loc_side_box",
+  "loc_outside_box",
+  "loc_long_range",
+  "header",
+  "weak_other",
+  "assisted",
+  "fast_break",
+  "set_piece",
+  "corner",
+  "free_kick",
+  "cross",
+  "through_ball",
+  "second_half"
+ ],
+ "intercept": -2.3092080672264306,
+ "coef": [
+  0.0,
+  2.2356,
+  0.8538,
+  -1.02891,
+  0.4482,
+  -0.89488,
+  -1.60011,
+  -2.26287,
+  -0.74493,
+  -0.26876,
+  0.11266,
+  1.73127,
+  0.66481,
+  0.52792,
+  1.39268,
+  -0.43805,
+  0.88315,
+  0.00356
+ ],
+ "penalty": 0.7794,
+ "shots": 112944,
+ "heldOut": {
+  "logLoss": 0.22935022289572646,
+  "base": 0.27734640377827735,
+  "auc": 0.7851542540706303
+ }
+}

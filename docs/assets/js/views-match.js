@@ -6,6 +6,7 @@ import { lineChart, probBar } from './charts.js';
 import { esc, crest, rawName, card, loading, legend } from './ui.js';
 import { matchInsight, statsInsight, insightCard } from './insights.js';
 import { matchPreview, matchReport, renderPreview, renderReport } from './analysis.js';
+import { previewCtx } from './views-club.js';
 
 const STAT_KEYS = ['possessionPct', 'totalShots', 'shotsOnTarget', 'wonCorners', 'saves', 'foulsCommitted', 'offsides', 'yellowCards', 'redCards', 'passPct'];
 const ICON = { goal: '⚽', yellow: '🟨', red: '🟥', sub: '⇄' };
@@ -118,7 +119,7 @@ export function matchView(S, lg, id) {
   }
   const items = live ? [...matchInsight(m, teams, pred, prior), ...statsInsight(sum, teams)] : [];
   const analysis = m.done ? renderReport(matchReport(m, prior, sum, S.match.detail, teams))
-    : !live && pred ? renderPreview(matchPreview(m, pred, teams)) : '';
+    : !live && pred ? renderPreview(matchPreview(m, pred, teams, previewCtx(S, m, teams))) : '';
   const comm = sum.commentary.slice(-25).reverse();
   return `${back}
     <div class="grid" style="gap:16px">

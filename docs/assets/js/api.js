@@ -1,6 +1,8 @@
 // ESPN public API client: fetch, normalize to a compact shape, cache in localStorage.
 // All requests go straight from the visitor's browser (ESPN serves CORS *); no server needed.
 
+import { shotsFromCommentary } from './shots.js';
+
 const SITE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 const STAND = 'https://site.api.espn.com/apis/v2/sports/soccer';
 const PREFIX = 'placar.v2.';
@@ -50,7 +52,7 @@ function cacheSet(key, v) {
         .sort((a, b) => a[1] - b[1]);
       keys.slice(0, Math.ceil(keys.length / 2)).forEach(([k]) => localStorage.removeItem(k));
       localStorage.setItem(PREFIX + key, s);
-    } catch { /* storage unavailable — run uncached */ }
+    } catch { /* storage unavailable, run uncached */ }
   }
 }
 
@@ -257,6 +259,10 @@ export function compactSummary(d, lg) {
     id: d.header?.id, lg, date: comp.date, h: home?.team?.id, a: away?.team?.id, state: comp.status?.type?.state || 'pre',
     hg: home?.score != null ? +home.score : null, ag: away?.score != null ? +away.score : null,
     end, events, players, stats, odds, formation: Object.fromEntries((d.rosters || []).map(r => [r.team?.id, r.formation || ''])),
+    // Parsed shots (location, body part, assist, outcome) for the xG model; only the fields it needs.
+    shots: shotsFromCommentary(d.commentary, Object.fromEntries((d.boxscore?.teams || []).map(t => [t.team.id, t.team.displayName])))
+      .map(s => ({ teamId: s.teamId, player: s.player, minute: s.minute, outcome: s.outcome, loc: s.loc, header: s.header, weak_other: s.weak_other, assisted: s.assisted,
+        fast_break: s.fast_break, set_piece: s.set_piece, corner: s.corner, free_kick: s.free_kick, cross: s.cross, through_ball: s.through_ball, second_half: s.second_half, goal: s.goal })),
   };
 }
 

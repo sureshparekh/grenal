@@ -20,10 +20,10 @@ async function loadAssets() {
       return await r.text();
     } catch (e) { if (optional) return null; throw e; }
   };
-  const [state, model, inplay, priors, trend, report] = await Promise.all([
-    get('state.json'), get('model.json'), get('inplay.json'), get('priors.json', true), get('trend.json', true), get('report.json', true)]);
+  const [state, model, inplay, priors, trend, report, xg] = await Promise.all([
+    get('state.json'), get('model.json'), get('inplay.json'), get('priors.json', true), get('trend.json', true), get('report.json', true), get('xg.json', true)]);
   assets = { state, model: JSON.parse(model), inplay: JSON.parse(inplay), priors: JSON.parse(priors || '{}'),
-    trend: JSON.parse(trend || '{}'), report: JSON.parse(report || '{}') };
+    trend: JSON.parse(trend || '{}'), report: JSON.parse(report || '{}'), xg: xg ? JSON.parse(xg) : null };
   return assets;
 }
 
@@ -69,6 +69,7 @@ function teamProfile(eng, id) {
   const keys = ['gf', 'ga', 'xg', 'xga', 'sh', 'sha', 'sot', 'sota', 'pos', 'ppg5', 'ppg10', 'ppgH', 'ppgA', 'fin', 'finA', 'elo', 'att', 'def'];
   const out = Object.fromEntries(keys.map(k => [k, t[k]]));
   out.lastApp = t.apps[t.apps.length - 1] || null;
+  out.gs = t.gs || null;
   return out;
 }
 
@@ -76,6 +77,7 @@ export async function run(p) {
   const A = await loadAssets();
   const { model, inplay } = A;
   const eng = Engine.fromJSON(JSON.parse(A.state));
+  if (A.xg) eng.setXg(A.xg);
   const snapshotAsOf = eng.asOf;
   const details = p.details || {};
   const rho = model.rho;
@@ -130,8 +132,11 @@ export async function run(p) {
       ({ lh, la } = lambdasFromMarket(fin, lh + la, rho));
       source = 'market';
     }
-    const grid = summarise(scoreMatrix(lh, la, rho));
-    const pr = { ...fin, lh, la, over25: grid.over25, btts: grid.btts, top: grid.top, source,
+    const M = scoreMatrix(lh, la, rho), grid = summarise(M);
+    // 6×6 scoreline grid (5 = five or more) and each side's goal distribution (4 = four or more).
+    const g6 = Array.from({ length: 6 }, () => new Array(6).fill(0)), gH = new Array(5).fill(0), gA = new Array(5).fill(0);
+    M.forEach((row, x) => row.forEach((p, y) => { g6[Math.min(x, 5)][Math.min(y, 5)] += p; gH[Math.min(x, 4)] += p; gA[Math.min(y, 4)] += p; }));
+    const pr = { ...fin, lh, la, over25: grid.over25, btts: grid.btts, top: grid.top, source, grid: g6.map(r => r.map(v => +v.toFixed(4))), gH, gA,
       model: { pH: mdl.pH, pD: mdl.pD, pA: mdl.pA, lh: predictGoals(model, f.home) * k, la: predictGoals(model, f.away) * k }, market: mk, lineupsConfirmed: !!det };
     if (m.state === 'in' && m.hg != null) {
       const L = liveDistribution(inplay, lh, la, { minute: m.minute ?? 0, hg: m.hg, ag: m.ag, redH: m.redH || 0, redA: m.redA || 0 });
@@ -140,7 +145,8 @@ export async function run(p) {
       pr.live = { pH: L.pH, pD: L.pD, pA: L.pA, lhLeft: L.lhLeft, laLeft: L.laLeft, ifH: { pH: ifH.pH, pD: ifH.pD, pA: ifH.pA }, ifA: { pH: ifA.pH, pD: ifA.pD, pA: ifA.pA } };
       lambdas.set(m.id, { lh, la, dist: [...L.dist].map(([key, v]) => [...key.split('|').map(Number), v]).sort((a, b) => b[2] - a[2]) });
     } else lambdas.set(m.id, { lh, la });
-    if (focus.has(m.id) || m.state === 'in') {
+    // Explanations for tracked clubs, live games and anything in the next two weeks (keeps messages small).
+    if (focus.has(m.id) || m.state === 'in' || Date.parse(m.date) - Date.now() < 14 * DAY) {
       const eh = explainGoals(model, f.home), ea = explainGoals(model, f.away);
       pr.explain = Object.fromEntries(Object.keys(eh.groups).map(g => [g, { home: eh.groups[g], away: ea.groups[g] }]));
       pr.features = { home: f.home, away: f.away };

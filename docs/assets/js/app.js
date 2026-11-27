@@ -271,7 +271,7 @@ function render(scrollTop = false) {
   // Only touch the DOM when something visible changed (keeps images, focus and hover stable).
   if (next !== lastHtml) { app.innerHTML = next; lastHtml = next; }
   if (scrollTop) { scrollTo(0, 0); app.focus({ preventScroll: true }); } else scrollTo(0, y);
-  document.title = `GreNal Lab — ${page === 'match' ? t('matchCentre') : page === 'matches' ? t('fixtures') : t(PAGES.find(p => p[0] === page)[1])}`;
+  document.title = `GreNal Lab · ${page === 'match' ? t('matchCentre') : page === 'matches' ? t('fixtures') : t(PAGES.find(p => p[0] === page)[1])}`;
 }
 
 // ---------- boot ----------
