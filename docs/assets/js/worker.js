@@ -2,10 +2,10 @@
 // 1. loads the trained snapshot (docs/model/*.json, produced on the trainer's PC)
 // 2. replays every match played since then through the feature engine (team + player state catch up)
 // 3. recalibrates against those results, and checks whether retraining is due (model health)
-// 4. forecasts every pending fixture (line-ups, market odds and live state when available)
+// 4. forecasts every pending fixture (line-ups and live state when available)
 // 5. simulates the rest of the season
 import { Engine } from './features.js';
-import { predictGoals, explainGoals, scoreMatrix, summarise, marketProbs, liveDistribution } from './ml.js';
+import { predictGoals, explainGoals, scoreMatrix, summarise, liveDistribution } from './ml.js';
 import { simulateSeason } from './model.js';
 
 const DAY = 864e5;
@@ -38,18 +38,6 @@ function zoneProbs(pos, zones) {
   return out;
 }
 
-// Expected goals that reproduce the market's home/away balance, keeping the model's total goals.
-function lambdasFromMarket(mk, total, rho) {
-  let lo = 0.05, hi = 0.95;
-  const target = mk.pH - mk.pA;
-  for (let i = 0; i < 30; i++) {
-    const s = (lo + hi) / 2, p = summarise(scoreMatrix(s * total, (1 - s) * total, rho));
-    if (p.pH - p.pA < target) lo = s; else hi = s;
-  }
-  const s = (lo + hi) / 2;
-  return { lh: s * total, la: (1 - s) * total };
-}
-
 const rpsOf = (p, o) => { const c1 = p[0] - (o === 0), c2 = p[0] + p[1] - (o <= 1); return (c1 * c1 + c2 * c2) / 2; };
 
 // Team news for the narrative: who usually plays, who is out, who is suspended.
@@ -61,6 +49,23 @@ function teamNews(eng, teamId, xi, confirmed) {
     .filter(p => (p.ga90 || 0) > 0.25).map(p => ({ name: p.name, ga90: p.ga90 }));
   const top = xi.map(id => eng.players[id]).filter(Boolean).sort((a, b) => (b.o + b.d) - (a.o + a.d)).slice(0, 3).map(p => p.name);
   return { confirmed, xi: xi.map(name).filter(Boolean), missing, inForm, top };
+}
+
+// Facts for the written analysis: where each club played last (any competition) and the cities involved.
+function story(eng, m, p) {
+  const t0 = Date.parse(m.date);
+  const all = [...p.matches, ...(p.cups || []), ...(p.extras || [])];
+  const prev = id => {
+    let best = null;
+    for (const x of all) {
+      if ((x.h !== id && x.a !== id) || !(x.done || x.state === 'post')) continue;
+      const t = Date.parse(x.date);
+      if (t < t0 - 3600e3 && (!best || t > Date.parse(best.date))) best = x;
+    }
+    return best && { date: best.date, lg: best.lg, lgName: best.lgName || null, home: best.h === id, opp: best.h === id ? best.a : best.h, city: best.city || null };
+  };
+  const homeCity = id => Object.entries(eng.teams[id]?.homeCities || {}).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+  return { venueCity: m.city || homeCity(m.h), homeCity: homeCity(m.h), awayCity: homeCity(m.a), prevH: prev(m.h), prevA: prev(m.a) };
 }
 
 function teamProfile(eng, id) {
@@ -122,22 +127,15 @@ export async function run(p) {
     const det = details[m.id]?.players?.filter(x => x.s).length >= 18 ? details[m.id] : null;
     const f = eng.features(m, det, { servedSusp: new Set([m.h, m.a].filter(t => hadNext.has(t))) });
     hadNext.add(m.h); hadNext.add(m.a);
-    let lh = predictGoals(model, f.home) * k, la = predictGoals(model, f.away) * k;
+    const lh = predictGoals(model, f.home) * k, la = predictGoals(model, f.away) * k;
     const mdl = summarise(scoreMatrix(lh, la, rho));
-    const mk = m.odds ? marketProbs(m.odds) : null;
-    const w = model.marketWeight ?? 1;
-    let fin = { pH: mdl.pH, pD: mdl.pD, pA: mdl.pA }, source = 'model';
-    if (mk && w > 0) {
-      fin = { pH: w * mk.pH + (1 - w) * mdl.pH, pD: w * mk.pD + (1 - w) * mdl.pD, pA: w * mk.pA + (1 - w) * mdl.pA };
-      ({ lh, la } = lambdasFromMarket(fin, lh + la, rho));
-      source = 'market';
-    }
+    const fin = { pH: mdl.pH, pD: mdl.pD, pA: mdl.pA };
     const M = scoreMatrix(lh, la, rho), grid = summarise(M);
     // 6×6 scoreline grid (5 = five or more) and each side's goal distribution (4 = four or more).
     const g6 = Array.from({ length: 6 }, () => new Array(6).fill(0)), gH = new Array(5).fill(0), gA = new Array(5).fill(0);
     M.forEach((row, x) => row.forEach((p, y) => { g6[Math.min(x, 5)][Math.min(y, 5)] += p; gH[Math.min(x, 4)] += p; gA[Math.min(y, 4)] += p; }));
-    const pr = { ...fin, lh, la, over25: grid.over25, btts: grid.btts, top: grid.top, source, grid: g6.map(r => r.map(v => +v.toFixed(4))), gH, gA,
-      model: { pH: mdl.pH, pD: mdl.pD, pA: mdl.pA, lh: predictGoals(model, f.home) * k, la: predictGoals(model, f.away) * k }, market: mk, lineupsConfirmed: !!det };
+    const pr = { ...fin, lh, la, over25: grid.over25, btts: grid.btts, top: grid.top, grid: g6.map(r => r.map(v => +v.toFixed(4))), gH, gA,
+      model: { pH: mdl.pH, pD: mdl.pD, pA: mdl.pA, lh, la }, lineupsConfirmed: !!det };
     if (m.state === 'in' && m.hg != null) {
       const L = liveDistribution(inplay, lh, la, { minute: m.minute ?? 0, hg: m.hg, ag: m.ag, redH: m.redH || 0, redA: m.redA || 0 });
       const st = { minute: m.minute ?? 0, redH: m.redH || 0, redA: m.redA || 0 };
@@ -152,6 +150,7 @@ export async function run(p) {
       pr.features = { home: f.home, away: f.away };
       pr.news = { home: teamNews(eng, m.h, f.lineups.home || [], !!det), away: teamNews(eng, m.a, f.lineups.away || [], !!det) };
       pr.profile = { home: teamProfile(eng, m.h), away: teamProfile(eng, m.a) };
+      pr.story = story(eng, m, p);
     }
     preds[m.id] = pr;
   }

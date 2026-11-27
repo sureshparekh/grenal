@@ -62,7 +62,7 @@ export function matchInsight(m, teams, pred, prior, model) {
     if (Math.abs(ngap) < 0.06 && Math.abs(gap) >= 0.07) why = PT() ? `Em campo neutro os dois seriam quase iguais (${pct(pred.neutral.pH)} x ${pct(pred.neutral.pA)}). O favoritismo ${d(teams, m.h)} vem do mando de campo, não do elenco.` : `On a neutral pitch the sides would be almost level (${pct(pred.neutral.pH)} vs ${pct(pred.neutral.pA)}). ${H}’s edge comes from playing at home, not from a stronger squad.`;
     else if (ngap < -0.06 && gap >= 0) why = Math.abs(gap) < 0.07
       ? (PT() ? `Em campo neutro ${o(teams, m.a)} seria favorito (${pct(pred.neutral.pA)} x ${pct(pred.neutral.pH)}); jogar em casa é o que deixa o confronto equilibrado.` : `On a neutral pitch ${A} would be favourites (${pct(pred.neutral.pA)} vs ${pct(pred.neutral.pH)}); playing at home is what levels the contest for ${H}.`)
-      : (PT() ? `${O(teams, m.a)} tem o time mais forte segundo as notas do modelo, mas o fator casa é suficiente para inverter o favoritismo.` : `${A} rate as the stronger side, but home advantage is enough to tip the odds toward ${H}.`);
+      : (PT() ? `${O(teams, m.a)} tem o time mais forte segundo as notas do modelo, mas o fator casa é suficiente para inverter o favoritismo.` : `${A} rate as the stronger side, but home advantage is enough to tip the balance toward ${H}.`);
     else if (Math.abs(ngap) >= 0.06) { const s = ngap > 0 ? m.h : m.a; why = PT() ? `Mesmo em campo neutro ${o(teams, s)} seria favorito (${pct(Math.max(pred.neutral.pH, pred.neutral.pA))}). A diferença é de qualidade, e o mando ${gap * ngap > 0 ? 'só reforça' : 'reduz'} isso.` : `Even on a neutral pitch ${nm(teams, s)} would be favourites (${pct(Math.max(pred.neutral.pH, pred.neutral.pA))}). This is about quality, and the venue ${gap * ngap > 0 ? 'only adds to it' : 'narrows it'}.`; }
     if (why) out.push(item('tagMatch', why));
   }
@@ -142,7 +142,7 @@ export function formInsight(id, teams, matches, season) {
   return out;
 }
 
-// ---------- luck: actual points vs points expected from pre-match odds ----------
+// ---------- luck: actual points vs points expected from the model's pre-match forecasts ----------
 export function luckInsight(id, teams, matches, prior, season) {
   let xp = 0, pts = 0, n = 0;
   for (const m of matches) {
@@ -154,12 +154,12 @@ export function luckInsight(id, teams, matches, prior, season) {
   }
   if (n < 8) return [];
   const diff = pts - xp, T = nm(teams, id);
-  const verdict = Math.abs(diff) < 2.5 ? (PT() ? 'O desempenho está praticamente dentro do esperado.' : 'Their results are almost exactly what the odds suggested.')
+  const verdict = Math.abs(diff) < 2.5 ? (PT() ? 'O desempenho está praticamente dentro do esperado.' : 'Their results are almost exactly what our forecasts suggested.')
     : diff > 0 ? (PT() ? `Está ${num(diff, 1)} pontos acima do esperado: os resultados foram melhores do que o futebol apresentado sugeria.` : `That is ${num(diff, 1)} points above expectation: results have outrun the underlying quality.`)
     : (PT() ? `Está ${num(-diff, 1)} pontos abaixo do esperado: há algum azar no meio, e o modelo espera uma recuperação parcial.` : `That is ${num(-diff, 1)} points below expectation: some bad luck is involved, and the model expects partial recovery.`);
   return [item('tagLuck', PT()
     ? `Somando as probabilidades pré-jogo de cada partida, um time na situação ${d(teams, id)} teria feito cerca de ${num(xp, 1)} pontos em ${n} jogos; ${o(teams, id)} fez ${pts}. ${verdict}`
-    : `Adding up the pre-match odds of each game, a side in ${T}’s position would have collected about ${num(xp, 1)} points from ${n} games; ${T} have ${pts}. ${verdict}`)];
+    : `Adding up our pre-match forecasts for each game, a side in ${T}’s position would have collected about ${num(xp, 1)} points from ${n} games; ${T} have ${pts}. ${verdict}`)];
 }
 
 // ---------- run-in: remaining league fixtures ----------
@@ -228,6 +228,6 @@ export function statsInsight(sum, teams) {
 
 export function insightCard(title, items, sub = t('insightsSub')) {
   if (!items.length) return '';
-  return `<section class="card glass insight"><div class="card-head"><div><h2><span class="spark" aria-hidden="true">✦</span> ${esc(title)}</h2><p>${esc(sub)}</p></div></div>
+  return `<section class="card glass insight"><div class="card-head"><div><h2><span class="spark" aria-hidden="true">✦</span> ${esc(title)}</h2>${sub ? `<p>${esc(sub)}</p>` : ''}</div></div>
     <ul class="ins">${items.map(i => `<li><span class="itag">${esc(i.tag)}</span><span>${i.html}</span></li>`).join('')}</ul></section>`;
 }

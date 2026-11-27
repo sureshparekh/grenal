@@ -97,10 +97,6 @@ export function normEvent(e, teams, leagueId) {
   const state = st.type?.state || 'pre';
   const name = st.type?.name || '';
   const sot = x => { const s = (x.statistics || []).find(s => s.name === 'shotsOnTarget'); return s ? +s.displayValue : null; };
-  // Bookmaker moneylines (closing if available, else opening).
-  const ml = c.odds?.[0]?.moneyline;
-  const line = side => { const v = ml?.[side]?.close?.odds ?? ml?.[side]?.open?.odds; return v == null || v === 'OFF' ? null : +String(v).replace('+', ''); };
-  const odds = ml && line('home') != null && line('away') != null && line('draw') != null ? { h: line('home'), d: line('draw'), a: line('away'), ou: c.odds?.[0]?.overUnder ?? null } : null;
   const reds = id => (c.details || []).filter(x => x.redCard && x.team?.id === id).length;
   return {
     id: e.id, date: e.date, lg: e.league?.slug || leagueId,
@@ -113,7 +109,7 @@ export function normEvent(e, teams, leagueId) {
     h: h.team.id, a: a.team.id, hg: scoreOf(h.score), ag: scoreOf(a.score),
     hst: sot(h), ast: sot(a),
     neutral: !!c.neutralSite, venue: c.venue?.fullName || '', city: c.venue?.address?.city || '',
-    round: e.week?.number ?? null, odds, redH: reds(h.team.id), redA: reds(a.team.id),
+    round: e.week?.number ?? null, redH: reds(h.team.id), redA: reds(a.team.id),
     // Team match stats (shots, possession, corners…) used by the feature engine.
     ts: Object.fromEntries(c.competitors.map(x => [x.team.id, Object.fromEntries((x.statistics || []).map(s => [s.name, +s.displayValue]))])),
   };
@@ -211,7 +207,7 @@ export async function loadClubSchedule(teamId) {
   return out;
 }
 
-// Compact one match summary: line-ups with minutes played, per-player stats, timed events, odds.
+// Compact one match summary: line-ups with minutes played, per-player stats, timed events, shots.
 export function compactSummary(d, lg) {
   const comp = d.header?.competitions?.[0];
   if (!comp) return null;
@@ -250,15 +246,10 @@ export function compactSummary(d, lg) {
     }
   }
   const stats = Object.fromEntries((d.boxscore?.teams || []).map(t => [t.team.id, Object.fromEntries((t.statistics || []).map(s => [s.name, +s.displayValue]))]));
-  const pc = (d.pickcenter || [])[0];
-  const odds = pc && pc.homeTeamOdds?.moneyLine != null ? {
-    h: pc.homeTeamOdds.moneyLine, a: pc.awayTeamOdds?.moneyLine, d: pc.drawOdds?.moneyLine ?? null,
-    ou: pc.overUnder ?? null, over: pc.overOdds ?? null, under: pc.underOdds ?? null,
-  } : null;
   return {
     id: d.header?.id, lg, date: comp.date, h: home?.team?.id, a: away?.team?.id, state: comp.status?.type?.state || 'pre',
     hg: home?.score != null ? +home.score : null, ag: away?.score != null ? +away.score : null,
-    end, events, players, stats, odds, formation: Object.fromEntries((d.rosters || []).map(r => [r.team?.id, r.formation || ''])),
+    end, events, players, stats, formation: Object.fromEntries((d.rosters || []).map(r => [r.team?.id, r.formation || ''])),
     // Parsed shots (location, body part, assist, outcome) for the xG model; only the fields it needs.
     shots: shotsFromCommentary(d.commentary, Object.fromEntries((d.boxscore?.teams || []).map(t => [t.team.id, t.team.displayName])))
       .map(s => ({ teamId: s.teamId, player: s.player, minute: s.minute, outcome: s.outcome, loc: s.loc, header: s.header, weak_other: s.weak_other, assisted: s.assisted,
@@ -291,7 +282,7 @@ export async function loadCups(lgId) {
   // The trained snapshot already knows older fixtures; early in the year last year's cups still matter for rest days.
   const years = new Date().getUTCMonth() < 2 ? [Y - 1, Y] : [Y];
   const lists = await Promise.all((CUPS_FOR[lgId] || []).flatMap(c => years.map(y => seasonEvents(c, y, {}, y < Y ? 7 * 864e5 : 60 * 6e4).catch(() => []))));
-  return lists.flat().map(e => ({ id: e.id, date: e.date, h: e.h, a: e.a, done: e.done, state: e.state }));
+  return lists.flat().map(e => ({ id: e.id, date: e.date, h: e.h, a: e.a, done: e.done, state: e.state, lg: e.lg, lgName: e.lgName, city: e.city }));
 }
 
 // Match centre: key events, team stats, line-ups and commentary for one match.

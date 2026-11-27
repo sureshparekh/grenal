@@ -6,7 +6,7 @@ Trains gradient-boosted trees that predict how many goals a team scores in a mat
 
 Validation is strictly chronological: the model is fitted on older seasons and scored
 on matches it has never seen. Results are compared with the previous model (team ratings
-only) and, where available, with bookmaker odds. Writes:
+only). Writes:
   docs/model/model.json   trees + calibration used by the browser
   docs/model/report.json  accuracy report shown on the Model page
 """
@@ -104,8 +104,10 @@ def make_model(seed=0):
 
 
 def weights(d):
-    # Brazilian matches count double: the site is built around the Brasileirão.
-    return np.where(d["lg"].isin(["bra.1", "bra.2"]), 2.0, 1.0)
+    # Brazilian matches count double (the site is built around the Brasileirão), and older matches
+    # count less: half weight for every 3 years of age (tested: better on both 2025 and 2026).
+    age = (d["date"].max() - d["date"]).dt.days.to_numpy() / 365.0
+    return np.where(d["lg"].isin(["bra.1", "bra.2"]), 2.0, 1.0) * 0.5 ** (age / 3.0)
 
 
 def export_trees(model, feats):
@@ -153,24 +155,6 @@ def main():
         if bra.sum() > 50:
             fold["brasileirao"], Pb, ob = evaluate(lh[bra], la[bra], hg[bra], ag[bra], rho)
             fold["brasileiraoRatingsOnly"], _, _ = evaluate(bh[bra], ba[bra], hg[bra], ag[bra], rho)
-        # Bookmaker benchmark (margin removed) where odds exist.
-        hasodds = H.loc[ids, "p_home"].notna().to_numpy()
-        if hasodds.sum() > 50:
-            Pm = H.loc[ids, ["p_home", "p_draw", "p_away"]].to_numpy()[hasodds]
-            om = o[hasodds]
-            fold["bookmaker"] = {"n": int(hasodds.sum()), "rps": float(np.mean([rps(p, k) for p, k in zip(Pm, om)])),
-                                 "logLoss": float(-np.mean(np.log(Pm[np.arange(len(om)), om]))), "accuracy": float(np.mean(Pm.argmax(1) == om))}
-            Pmod = P[hasodds]
-            fold["modelOnOddsMatches"] = {"rps": float(np.mean([rps(p, k) for p, k in zip(Pmod, om)]))}
-            # Best blend of model and market.
-            best = min(((w, np.mean([rps(w * a + (1 - w) * b, k) for a, b, k in zip(Pmod, Pm, om)])) for w in np.arange(0, 1.001, 0.05)), key=lambda t: t[1])
-            fold["blend"] = {"modelWeight": round(float(best[0]), 2), "rps": float(best[1])}
-            # Market vs model per league.
-            lgs = H.loc[ids, "lg"].to_numpy()[hasodds]
-            fold["byLeague"] = {lg: {"n": int((lgs == lg).sum()),
-                                     "model": float(np.mean([rps(p, k) for p, k, l in zip(Pmod, om, lgs) if l == lg])),
-                                     "bookmaker": float(np.mean([rps(p, k) for p, k, l in zip(Pm, om, lgs) if l == lg]))}
-                                for lg in sorted(set(lgs))}
         if year == test_year:
             # Reliability diagram for the Brasileirão (out of sample): predicted vs observed frequency.
             bins = [{"p": 0.0, "o": 0.0, "n": 0} for _ in range(10)]
@@ -209,9 +193,8 @@ def main():
     pa = np.mean([m.predict(A.loc[ids, feats].to_numpy(float)) for m in finals], axis=0)
     rho = fit_rho(ph, pa, H.loc[ids, "goals"].to_numpy(), A.loc[ids, "goals"].to_numpy())
     medians = {f: (None if np.isnan(v) else float(v)) for f, v in zip(feats, np.nanmedian(df[feats].to_numpy(float), axis=0))}
-    blend = next((f["blend"]["modelWeight"] for f in reversed(report["folds"]) if "blend" in f), 0.6)
     model = {"version": 2, "trainedAt": pd.Timestamp.utcnow().isoformat(), "features": feats, "rho": rho,
-             "medians": medians, "marketWeight": round(1 - blend, 2),
+             "medians": medians,
              "ensemble": [export_trees(m, feats) for m in finals]}
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "model.json").write_text(json.dumps(model, separators=(",", ":"), allow_nan=False))

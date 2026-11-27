@@ -65,14 +65,6 @@ export function summarise(M) {
   return { pH, pD, pA, over25, btts, top: top.slice(0, 6) };
 }
 
-// Bookmaker moneylines → probabilities with the margin removed.
-export function marketProbs(odds) {
-  if (!odds || odds.h == null || odds.a == null || odds.d == null) return null;
-  const p = [odds.h, odds.d, odds.a].map(ml => (ml > 0 ? 100 / (ml + 100) : -ml / (-ml + 100)));
-  const s = p[0] + p[1] + p[2];
-  return { pH: p[0] / s, pD: p[1] / s, pA: p[2] / s };
-}
-
 // ---------- in-play ----------
 // Learned multipliers: minute bucket (15-min), score state (team view), red-card difference.
 function rateMult(ip, minute, sd, rd) {

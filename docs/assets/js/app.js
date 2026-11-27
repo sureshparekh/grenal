@@ -236,7 +236,7 @@ function renderChrome() {
   document.getElementById('tabbar').innerHTML = PAGES.map(([id, key, icon]) =>
     `<button data-route="${id}" ${cur === id ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">${icon}</svg>${t(key)}</button>`).join('');
   document.querySelectorAll('#lang button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.lang === getLang())));
-  document.getElementById('footer').innerHTML = `<b>${t('appName')}</b> · ${t('tagline')}<br>${t('sourceNote')}<br>${t('disclaimer')}`;
+  document.getElementById('footer').innerHTML = `<b>${t('appName')}</b> · ${t('tagline')}<br>${t('dataCredit')}`;
 }
 function renderStatus() {
   const el = document.getElementById('status');

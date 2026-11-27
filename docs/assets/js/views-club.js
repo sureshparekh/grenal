@@ -3,7 +3,7 @@ import { t, tf, pct, num, fmtDate, ordinal } from './i18n.js';
 import { GREMIO, INTER, teamForm } from './api.js';
 import { fanChart, positionChart, lineChart } from './charts.js';
 import { esc, crest, teamName, rawName, formChips, tiles, matchCard, card, loading, clubColor, zoneLabel, legend } from './ui.js';
-import { matchInsight, stakesInsight, outlookInsight, formInsight, luckInsight, runInInsight, rivalryInsight, raceInsight, insightCard } from './insights.js';
+import { matchInsight, stakesInsight, outlookInsight, formInsight, rivalryInsight, raceInsight, insightCard } from './insights.js';
 import { matchPreview, renderPreviewSummary, fmtWhen, recentResults } from './analysis.js';
 import { getLang } from './i18n.js';
 
@@ -181,11 +181,10 @@ export function clubInsightItems(S, id) {
   const m = nextMatch(S, id), items = [];
   if (m?.state === 'in') items.push(...matchInsight(m, teams, res.preds?.[m.id], res.prior?.[m.id]));
   if (res.sim?.conditional?.[id]) items.push(...stakesInsight(id, teams, res.sim.conditional[id]));
-  items.push(...outlookInsight(id, teams, table(S), res.sim, res.remaining?.[id], res.trend));
-  items.push(...formInsight(id, teams, S.bra.matches, season(S)));
-  if (res.prior) items.push(...luckInsight(id, teams, S.bra.matches, res.prior, season(S)));
-  items.push(...runInInsight(id, teams, S.bra.matches, res.preds || {}, res.sim, season(S)));
-  return items;
+  // Keep it short: where they stand, what they need, and their form.
+  items.push(...outlookInsight(id, teams, table(S), res.sim, res.remaining?.[id], res.trend).slice(0, 2));
+  items.push(...formInsight(id, teams, S.bra.matches, season(S)).slice(0, 1));
+  return items.slice(0, 4);
 }
 
 function subnav(active) {

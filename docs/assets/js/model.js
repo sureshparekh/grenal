@@ -251,7 +251,7 @@ function sampleDist(dist, r) {
 
 // table: [{id, pts, w, gd, gf, gp}], fixtures: [{id, h, a, date}]
 // Returns per-team position distributions, expected final points and per-round points trajectories.
-// With `lambdas` (Map fixture id → { lh, la, dist? }) each match uses that forecast (the ML model / market),
+// With `lambdas` (Map fixture id → { lh, la, dist? }) each match uses that forecast (the ML model),
 // with per-simulation team-strength noise; `dist` (live score distribution) is sampled for matches in play.
 export function simulateSeason(model, table, fixtures, { sims = 10000, seed = 7, track = [], safetyRank = 0, lambdas = null, noise = 0.07 } = {}) {
   const r = rng(seed);

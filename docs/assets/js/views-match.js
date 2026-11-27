@@ -121,6 +121,15 @@ export function matchView(S, lg, id) {
   const analysis = m.done ? renderReport(matchReport(m, prior, sum, S.match.detail, teams))
     : !live && pred ? renderPreview(matchPreview(m, pred, teams, previewCtx(S, m, teams))) : '';
   const comm = sum.commentary.slice(-25).reverse();
+  // Before kick-off: just the preview and (once published) the line-ups.
+  if (!live && !m.done) {
+    return `${back}
+    <div class="grid" style="gap:16px">
+      ${hero}
+      ${analysis || (pred ? '' : `<p class="muted">${esc(t('noData'))}</p>`)}
+      ${sum.rosters.some(r => r.players.length) ? card(esc(t('lineups')), '', lineups(sum, teams)) : ''}
+    </div>`;
+  }
   return `${back}
     <div class="grid" style="gap:16px">
       ${hero}

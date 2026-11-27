@@ -511,3 +511,11 @@ a.row:hover { background: var(--fill); }
   .mg-l { font-size: 10px; }
   .dot-row { grid-template-columns: 1fr 1.4fr; } .dot-v { grid-column: 2; text-align: left; }
 }
+
+
+/* simple reasons list */
+.why { list-style: none; margin: 0 0 6px; padding: 0; display: grid; gap: 10px; }
+.why li { display: grid; grid-template-columns: 12px 1fr; gap: 10px; align-items: start; font-size: 15px; color: var(--ink-2); line-height: 1.45; }
+.why li i { width: 10px; height: 10px; border-radius: 50%; margin-top: 6px; background: var(--ink-3); }
+.why li i.home { background: var(--home); } .why li i.away { background: var(--away); }
+.why li b { color: var(--ink); }

@@ -21,13 +21,6 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const RAW = join(ROOT, 'data', 'raw');
 const SITE_LEAGUES = new Set([...Object.keys(TRAIN_LEAGUES)]);
 
-const ml2p = ml => (ml == null ? null : ml > 0 ? 100 / (ml + 100) : -ml / (-ml + 100));
-function oddsProbs(o) {
-  if (!o || o.h == null || o.a == null || o.d == null) return null;
-  const p = [ml2p(o.h), ml2p(o.d), ml2p(o.a)], s = p[0] + p[1] + p[2];
-  return p.map(v => v / s); // remove the bookmaker margin
-}
-
 async function main() {
   const files = await readdir(join(RAW, 'scoreboard'));
   const league = [], cups = [];
@@ -52,7 +45,7 @@ async function main() {
 
   const eng = new Engine();
   try { eng.setXg(JSON.parse(await readFile(join(ROOT, 'docs', 'model', 'xg.json'), 'utf8'))); } catch { console.warn('No xG model yet: using the shots-based estimate.'); }
-  const head = ['id', 'date', 'lg', 'season', 'team', 'opp', 'goals', 'opp_goals', 'has_detail', 'p_home', 'p_draw', 'p_away', ...FEATURES];
+  const head = ['id', 'date', 'lg', 'season', 'team', 'opp', 'goals', 'opp_goals', 'has_detail', ...FEATURES];
   const rows = [head.join(',')];
   const inplay = ['id,lg,team,is_home,minute,goals,score_diff,red_diff,base_lambda'];
   let nL = 0, nD = 0;
@@ -94,8 +87,7 @@ async function main() {
     if (!e.done || e.hg == null || e.ag == null) continue;
     const det = await detailOf(e.id);
     const f = eng.features(e, det);
-    const op = oddsProbs(det?.odds);
-    const meta = (team, opp, g, og) => [e.id, e.date, e.lg, e.season ?? '', team, opp, g, og, det ? 1 : 0, op?.[0] ?? '', op?.[1] ?? '', op?.[2] ?? ''];
+    const meta = (team, opp, g, og) => [e.id, e.date, e.lg, e.season ?? '', team, opp, g, og, det ? 1 : 0];
     const fmt = v => (v == null || Number.isNaN(v) ? '' : Number.isInteger(v) ? v : +v.toFixed(5));
     rows.push([...meta(e.h, e.a, e.hg, e.ag), ...toVector(f.home).map(fmt)].join(','));
     rows.push([...meta(e.a, e.h, e.ag, e.hg), ...toVector(f.away).map(fmt)].join(','));
