@@ -4,6 +4,11 @@ import { GREMIO, INTER, teamForm } from './api.js';
 import { fanChart, positionChart, lineChart } from './charts.js';
 import { esc, crest, teamName, rawName, formChips, tiles, matchCard, card, loading, clubColor, zoneLabel, legend } from './ui.js';
 import { matchInsight, stakesInsight, outlookInsight, formInsight, luckInsight, runInInsight, rivalryInsight, raceInsight, insightCard } from './insights.js';
+import { matchPreview, renderPreview, fmtWhen } from './analysis.js';
+import { getLang } from './i18n.js';
+
+const L2 = (en, pt) => (getLang() === 'pt' ? pt : en);
+const SLUG_OF = { [GREMIO]: 'gremio', [INTER]: 'inter' };
 
 const SLUG = { gremio: GREMIO, inter: INTER };
 const table = S => S.bra?.standings?.groups?.[0]?.rows || [];
@@ -117,27 +122,51 @@ function strengthTiles(S, id) {
   ]));
 }
 
-function fixturesBlock(S, id) {
+// All of a club's matches (every competition), live copies preferred.
+export function clubMatches(S, id) {
   const sched = S.clubs[id];
-  if (!sched) return card(esc(t('nextMatches')), esc(t('allComps')), loading());
-  const teams = { ...sched.teams, ...S.bra.teams };
-  const live = sched.events.filter(m => m.state === 'in').map(m => S.bra.matches.find(x => x.id === m.id) || m);
-  const next = sched.events.filter(m => !m.done && m.state !== 'in').slice(0, 6);
-  const recent = sched.events.filter(m => m.done).slice(-6).reverse();
-  const P = S.braRes?.preds || {}, PR = S.braRes?.prior || {};
-  const cards = list => `<div class="matches">${list.map(m => matchCard(m, teams, { pred: P[m.id], prior: PR[m.id], showLeague: true })).join('')}</div>`;
-  return `${live.length ? card(`<span class="live-tag" style="color:#ff3b30">● ${esc(t('live'))}</span>`, esc(t('todayMatchesSub')), cards(live)) : ''}
-    ${card(esc(t('nextMatches')), `${esc(t('allComps'))} · ${esc(t('nextMatchesSub'))}`, next.length ? cards(next) : `<p class="muted">${esc(t('noData'))}</p>`)}
-    ${card(esc(t('recentResults')), `${esc(t('allComps'))} · ${esc(t('recentResultsSub'))}`, recent.length ? cards(recent) : `<p class="muted">${esc(t('noData'))}</p>`)}`;
+  const byId = new Map();
+  for (const m of sched?.events || []) byId.set(m.id, m);
+  const season = S.bra?.standings?.season;
+  for (const m of S.bra?.matches || []) if ((m.h === id || m.a === id) && (m.season === season || !m.done)) byId.set(m.id, { ...(byId.get(m.id) || {}), ...m, lgName: byId.get(m.id)?.lgName || 'Brasileirão' });
+  return [...byId.values()].sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
 }
 
-// Everything the model can say about one club, most time-sensitive first.
+// Previous / Upcoming sections with a link to the full list.
+export function matchSection(S, kind, ids, n = 4) {
+  const teams = { ...S.bra.teams };
+  for (const id of ids) Object.assign(teams, S.clubs[id]?.teams || {}, S.bra.teams);
+  const seen = new Map();
+  for (const id of ids) for (const m of clubMatches(S, id)) seen.set(m.id, m);
+  const all = [...seen.values()].sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+  const list = kind === 'previous' ? all.filter(m => m.done).reverse() : all.filter(m => !m.done);
+  const P = S.braRes?.preds || {}, PR = S.braRes?.prior || {};
+  const slug = ids.length === 1 ? SLUG_OF[ids[0]] : 'both';
+  const title = kind === 'previous' ? L2('Previous matches', 'Jogos anteriores') : L2('Upcoming matches', 'Próximos jogos');
+  const sub = kind === 'previous' ? L2('All competitions · with the model’s pre-match forecast and a verdict on each result.', 'Todas as competições · com a previsão pré-jogo do modelo e um veredito sobre cada resultado.')
+    : L2('All competitions · tap a match for the full preview and live match centre.', 'Todas as competições · toque em um jogo para a prévia completa e a central ao vivo.');
+  const more = list.length > n ? `<a class="see-all" href="#matches/${slug}/${kind}">${L2('See all', 'Ver todos')} (${list.length}) ›</a>` : '';
+  const body = !S.clubs[ids[0]] ? loading() : list.length ? `<div class="matches">${list.slice(0, n).map(m => matchCard(m, teams, { pred: P[m.id], prior: PR[m.id], showLeague: true })).join('')}</div>` : `<p class="muted">${esc(t('noData'))}</p>`;
+  return `<section class="card glass"><div class="card-head"><div><h2>${esc(title)}</h2><p>${esc(sub)}</p></div>${more}</div>${body}</section>`;
+}
+
+// Full list page: #matches/<gremio|inter|both>/<previous|upcoming>
+export function matchesListView(S, slug, kind) {
+  const ids = slug === 'gremio' ? [GREMIO] : slug === 'inter' ? [INTER] : [GREMIO, INTER];
+  const who = slug === 'gremio' ? 'Grêmio' : slug === 'inter' ? 'Internacional' : 'Grêmio & Inter';
+  const head = `<a class="back" href="#home" data-back>‹ ${esc(t('back'))}</a><div class="page-head"><div><h1>${esc(kind === 'previous' ? L2('Previous matches', 'Jogos anteriores') : L2('Upcoming matches', 'Próximos jogos'))}</h1><p class="sub">${esc(who)} · ${esc(t('allComps'))}</p></div>
+    <div class="seg" role="group">${['previous', 'upcoming'].map(k => `<button data-route="matches/${slug}/${k}" aria-pressed="${k === kind}">${esc(k === 'previous' ? L2('Previous', 'Anteriores') : L2('Upcoming', 'Próximos'))}</button>`).join('')}</div></div>`;
+  if (!S.bra) return head + loading();
+  return head + matchSection(S, kind, ids, 999);
+}
+
+// Everything the model can say about one club's season (the next match has its own preview).
 export function clubInsightItems(S, id) {
   const res = S.braRes;
   if (!res) return [];
   const teams = { ...(S.clubs[id]?.teams || {}), ...S.bra.teams };
   const m = nextMatch(S, id), items = [];
-  if (m) items.push(...matchInsight(m, teams, res.preds?.[m.id], res.prior?.[m.id], res.model));
+  if (m?.state === 'in') items.push(...matchInsight(m, teams, res.preds?.[m.id], res.prior?.[m.id]));
   if (res.sim?.conditional?.[id]) items.push(...stakesInsight(id, teams, res.sim.conditional[id]));
   items.push(...outlookInsight(id, teams, table(S), res.sim, res.remaining?.[id], res.trend));
   items.push(...formInsight(id, teams, S.bra.matches, season(S)));
@@ -158,14 +187,18 @@ export function clubsView(S, arg = 'gremio') {
   if (arg === 'grenal') return head + grenalView(S);
   const id = SLUG[arg] || GREMIO;
   const res = S.braRes;
+  const nm = nextMatch(S, id);
+  const teams = { ...(S.clubs[id]?.teams || {}), ...S.bra.teams };
+  const pv = nm && nm.state !== 'in' && res?.preds?.[nm.id] ? matchPreview(nm, res.preds[nm.id], teams) : null;
   return `${head}
     <div class="grid" style="gap:16px">
       ${clubHeader(S, id)}
-      ${insightCard(t('insights'), clubInsightItems(S, id))}
+      ${pv ? renderPreview(pv, { title: L2('Next match', 'Próximo jogo'), sub: fmtWhen(nm), href: `#match/${encodeURIComponent(nm.lg || 'bra.1')}/${encodeURIComponent(nm.id)}` }) : ''}
+      ${insightCard(L2('Season analysis', 'Análise da temporada'), clubInsightItems(S, id))}
       ${card(esc(t('seasonOutlook')), res?.sim ? esc(tf('seasonOutlookSub', { n: num(res.sim.sims), left: res.remaining?.[id] ?? '' })) : '', outlookTiles(S, id))}
+      <div class="grid g2">${matchSection(S, 'upcoming', [id])}${matchSection(S, 'previous', [id])}</div>
       ${seasonCharts(S, id)}
       <div class="grid g2">${trendChart(S, [id])}${strengthTiles(S, id)}</div>
-      ${fixturesBlock(S, id)}
     </div>`;
 }
 
@@ -206,7 +239,7 @@ function grenalView(S) {
     <div class="list">${played.slice(0, 10).map(x => `<a class="row" href="#match/${encodeURIComponent(x.lg || 'bra.1')}/${encodeURIComponent(x.id)}"><span class="muted">${fmtDate(x.date, { day: 'numeric', month: 'short', year: 'numeric' })}</span><span>${teamName(teams, x.h)} <span class="res">${x.hg}–${x.ag}</span> ${teamName(teams, x.a)}</span><span class="muted">${esc(x.lgName || 'Brasileirão')}</span></a>`).join('')}</div>`;
   const items = [];
   if (upcoming[0]) {
-    items.push(...matchInsight(upcoming[0], teams, P[upcoming[0].id], PR[upcoming[0].id], res?.model));
+    items.push(...matchInsight(upcoming[0], teams, P[upcoming[0].id], PR[upcoming[0].id]));
     for (const id of ids) if (res?.sim?.conditional?.[id]?.matchId === upcoming[0].id) items.push(...stakesInsight(id, teams, res.sim.conditional[id]));
   }
   items.push(...rivalryInsight(GREMIO, INTER, teams, res?.sim));

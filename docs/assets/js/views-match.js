@@ -1,27 +1,27 @@
 // Match centre: live score, forecast timeline, key moments, stats, line-ups and commentary.
 import { t, tf, pct, num, fmtDateTime } from './i18n.js';
 import { league } from './api.js';
-import { predictLive, predictMatch } from './model.js';
+import { liveDistribution } from './ml.js';
 import { lineChart, probBar } from './charts.js';
 import { esc, crest, rawName, card, loading, legend } from './ui.js';
 import { matchInsight, statsInsight, insightCard } from './insights.js';
+import { matchPreview, matchReport, renderPreview, renderReport } from './analysis.js';
 
 const STAT_KEYS = ['possessionPct', 'totalShots', 'shotsOnTarget', 'wonCorners', 'saves', 'foulsCommitted', 'offsides', 'yellowCards', 'redCards', 'passPct'];
 const ICON = { goal: '⚽', yellow: '🟨', red: '🟥', sub: '⇄' };
 
-// Pick the fitted model that covers both clubs (the match's own league first, then the Brasileirão model).
-export function modelFor(S, lg, h, a) {
+// The model run that has a forecast for this match (its own league first, then the Brasileirão run).
+export function modelFor(S, lg, id) {
   const cands = [lg === 'bra.1' ? S.braRes : S.leagues[lg]?.res, S.braRes].filter(Boolean);
-  return cands.find(r => r.model?.teams?.[h] && r.model?.teams?.[a]) || null;
+  return cands.find(r => r.preds?.[id] || r.prior?.[id]) || cands[0] || null;
 }
 
-// Rebuild the forecast at every minute from the goal times.
-function timeline(model, m, goals, endMin) {
+// Rebuild the live forecast at every minute from goal and red-card times (learned in-play model).
+function timeline(ip, lh, la, m, events, endMin) {
   const pts = { H: [], D: [], A: [] };
-  for (let k = 0; k <= endMin; k++) {
-    let hs = 0, as = 0;
-    for (const g of goals) if (g.minute != null && g.minute < k + 1) { if (g.team === m.h) hs++; else if (g.team === m.a) as++; }
-    const p = predictLive(model, m.h, m.a, hs, as, k, m.neutral);
+  const upTo = (k, kind, team) => events.filter(e => e.kind === kind && e.minute != null && e.minute < k + 1 && e.team === team).length;
+  for (let k = 0; k <= endMin; k += 1) {
+    const p = liveDistribution(ip, lh, la, { minute: k, hg: upTo(k, 'goal', m.h), ag: upTo(k, 'goal', m.a), redH: upTo(k, 'red', m.h), redA: upTo(k, 'red', m.a) });
     pts.H.push({ t: k, v: p.pH }); pts.D.push({ t: k, v: p.pD }); pts.A.push({ t: k, v: p.pA });
   }
   return pts;
@@ -72,15 +72,15 @@ export function matchView(S, lg, id) {
   if (entry.error) return `${back}<div class="banner">${esc(t('error'))}</div>`;
   const sum = entry.data, m = sum.match;
   const teams = { ...sum.teams, ...(S.bra?.teams || {}) };
-  const res = modelFor(S, lg, m.h, m.a);
-  const model = res?.model;
+  const res = modelFor(S, lg, m.id);
   let pred = res?.preds?.[m.id];
-  if (!pred && model && !m.done) {
-    const p = predictMatch(model, m.h, m.a, m.neutral), n = predictMatch(model, m.h, m.a, true);
-    pred = { ...p, neutral: { pH: n.pH, pD: n.pD, pA: n.pA } };
-  }
-  if (pred && m.state === 'in' && model) pred = { ...pred, live: predictLive(model, m.h, m.a, m.hg, m.ag, m.minute, m.neutral) };
   const prior = res?.prior?.[m.id];
+  // Live state from the (fresher) match feed, using the learned in-play model.
+  if (pred && m.state === 'in' && S.ip) {
+    const reds = team => sum.events.filter(e => e.kind === 'red' && e.team === team).length;
+    const L = liveDistribution(S.ip, pred.lh, pred.la, { minute: m.minute ?? 0, hg: m.hg, ag: m.ag, redH: reds(m.h), redA: reds(m.a) });
+    pred = { ...pred, live: { ...(pred.live || {}), pH: L.pH, pD: L.pD, pA: L.pA, lhLeft: L.lhLeft, laLeft: L.laLeft } };
+  }
   const live = m.state === 'in';
   const status = live ? `<span class="live-tag"><span class="pulse live"></span>${esc(t('live'))} · ${esc(m.clock)}</span>` : m.done ? esc(t('ft')) : esc(fmtDateTime(m.date));
   const hero = `<section class="card glass mc-hero fade-in">
@@ -100,10 +100,11 @@ export function matchView(S, lg, id) {
     ${!m.done && pred?.top ? `<p class="note">${esc(t('xg'))}: ${num(pred.lh, 2)} – ${num(pred.la, 2)} · ${esc(t('likelyScores'))}: ${pred.top.slice(0, 4).map(s => `${s.h}–${s.a} (${pct(s.p)})`).join(', ')}</p>` : ''}`) : '';
   // Forecast timeline.
   let tl = '';
-  if (model && (live || m.done)) {
+  const base = pred || prior;
+  if (S.ip && base?.lh && (live || m.done)) {
     const goals = sum.events.filter(e => e.kind === 'goal');
-    const end = m.done ? Math.max(93, ...goals.map(g => g.minute || 0)) : Math.max(1, m.minute || 0);
-    const pts = timeline(model, m, goals, end);
+    const end = m.done ? Math.max(96, ...goals.map(g => g.minute || 0)) : Math.max(1, m.minute || 0);
+    const pts = timeline(S.ip, base.lh, base.la, m, sum.events, end);
     const series = [
       { name: names[0], color: 'var(--home)', points: pts.H },
       { name: names[1], color: 'var(--ink-3)', points: pts.D },
@@ -115,11 +116,14 @@ export function matchView(S, lg, id) {
       labels: { aria: t('winProbTimeline'), xTitle: t('axisMinute'), yTitle: t('axisProb') },
     }));
   }
-  const items = [...matchInsight(m, teams, pred, prior, model), ...statsInsight(sum, teams)];
+  const items = live ? [...matchInsight(m, teams, pred, prior), ...statsInsight(sum, teams)] : [];
+  const analysis = m.done ? renderReport(matchReport(m, prior, sum, S.match.detail, teams))
+    : !live && pred ? renderPreview(matchPreview(m, pred, teams)) : '';
   const comm = sum.commentary.slice(-25).reverse();
   return `${back}
     <div class="grid" style="gap:16px">
       ${hero}
+      ${analysis}
       ${insightCard(t('insights'), items)}
       <div class="grid g2">${forecast}${tl || card(esc(t('keyEvents')), '', eventsList(sum, teams))}</div>
       ${tl ? `<div class="grid g2">${card(esc(t('keyEvents')), '', eventsList(sum, teams))}${card(esc(t('matchStats')), '', statRows(sum, teams) || `<p class="muted">${esc(t('notStarted'))}</p>`)}</div>` : card(esc(t('matchStats')), '', statRows(sum, teams) || `<p class="muted">${esc(t('notStarted'))}</p>`)}

@@ -1,12 +1,12 @@
 // App controller: routing, data orchestration, the live refresh loop, and model runs in a worker.
 import { t, setLang, getLang, fmtTime } from './i18n.js';
-import { loadLeague, loadToday, loadStandings, loadClubSchedule, loadSummary, mergeEvents, CLUBS } from './api.js';
+import { loadLeague, loadToday, loadStandings, loadClubSchedule, loadSummary, loadDetail, loadCups, mergeEvents, CLUBS } from './api.js';
 import { installTooltip } from './charts.js';
-import { homeView, leaguesView, modelView } from './views.js';
-import { clubsView } from './views-club.js';
+import { homeView, leaguesView, modelView, healthInfo } from './views.js';
+import { clubsView, matchesListView } from './views-club.js';
 import { matchView } from './views-match.js';
 
-const S = { route: { page: 'home', arg: null }, match: null, bra: null, braRes: null, leagues: {}, clubs: {}, updated: null, offline: false, busy: false };
+const S = { route: { page: 'home', arg: null }, match: null, ip: null, bra: null, braRes: null, leagues: {}, clubs: {}, updated: null, offline: false, busy: false };
 const app = document.getElementById('app');
 
 // ---------- model worker ----------
@@ -23,41 +23,53 @@ const compute = payload => new Promise((resolve, reject) => { const id = ++reqId
 
 // Club fixtures in other competitions get predictions too when both clubs are in the league model.
 const clubExtras = () => CLUBS.flatMap(id => (S.clubs[id]?.events || []).filter(m => !m.done && m.lg !== 'bra.1'));
+const isToday = iso => new Date(iso).toDateString() === new Date().toDateString();
 
-// Weekly trend points (all but the live "now" point) are stable, so keep them between visits.
-const trendKey = () => `placar.trend.v1.${S.bra?.standings?.season}`;
-function readTrendCache() { try { return JSON.parse(localStorage.getItem(trendKey()) || '{}'); } catch { return {}; } }
-function writeTrendCache(trend) {
-  try { localStorage.setItem(trendKey(), JSON.stringify(Object.fromEntries(trend.slice(0, -1).map(p => [p.t, p])))); } catch {}
+// When the shipped model snapshot was taken (everything after it is replayed in the browser).
+let meta = null;
+async function loadMeta() {
+  if (meta) return meta;
+  try { meta = await (await fetch(new URL('../../model/meta.json', import.meta.url))).json(); } catch { meta = { snapshotAsOf: 0 }; }
+  return meta;
 }
 
-let braRun = 0, fullPending = false;
-async function runBra({ full = true } = {}) {
+// Line-ups and minute-level events: every league match since the snapshot (so player ratings catch up),
+// plus upcoming Grêmio/Inter fixtures and today's games (published line-ups, suspensions).
+async function detailsFor(lg, data, focus) {
+  if (!['bra.1', 'bra.2'].includes(lg)) return {};
+  const m0 = (await loadMeta()).snapshotAsOf - 2 * 864e5;
+  const ids = [
+    ...data.matches.filter(m => m.done && Date.parse(m.date) > m0).slice(-200),
+    ...data.matches.filter(m => focus.includes(m.id) || (!m.done && isToday(m.date))),
+  ].map(m => m.id);
+  const out = {};
+  let i = 0;
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    while (i < ids.length) { const id = ids[i++]; try { out[id] = await loadDetail(lg, id); } catch {} }
+  }));
+  return out;
+}
+const focusIds = data => {
+  const ids = [];
+  for (const c of CLUBS) ids.push(...data.matches.filter(m => !m.done && (m.h === c || m.a === c)).slice(0, 2).map(m => m.id));
+  return ids;
+};
+
+let braRun = 0;
+async function runBra() {
   if (!S.bra) return;
-  if (!full && fullPending) return; // the running full fit already includes the latest data
-  if (full) fullPending = true;
   const my = ++braRun;
   S.busy = true; renderStatus();
   try {
+    const focus = focusIds(S.bra);
+    const [details, cups] = await Promise.all([detailsFor('bra.1', S.bra, focus), S.cups ||= loadCups('bra.1').catch(() => [])]);
     const res = await compute({
-      matches: S.bra.matches, standings: S.bra.standings, season: S.bra.standings.season,
-      zones: S.bra.league.zones, track: CLUBS, extras: clubExtras(), wantTrend: full, wantBacktest: full, wantPrior: full,
-      trendCache: full ? readTrendCache() : {},
+      lg: 'bra.1', matches: S.bra.matches, standings: S.bra.standings, season: S.bra.standings.season,
+      zones: S.bra.league.zones, track: CLUBS, extras: clubExtras(), cups, details, focus,
     });
-    if (full && res.trend) writeTrendCache(res.trend);
-    if (my !== braRun) return;
-    // Light runs (score changes) keep the expensive trend/backtest from the last full run.
-    if (!full && S.braRes) { res.trend = mergeTrend(S.braRes.trend, res); res.backtest = S.braRes.backtest; res.prior = S.braRes.prior; }
-    S.braRes = res;
+    if (my === braRun) S.braRes = res;
   } catch (e) { console.error(e); }
-  finally { if (full) fullPending = false; }
   if (my === braRun) { S.busy = false; render(); }
-}
-function mergeTrend(trend, res) {
-  if (!trend?.length || !res.sim) return trend;
-  const last = { t: Date.now() };
-  for (const id of CLUBS) if (res.sim.teams[id]) last[id] = { ...res.sim.teams[id].zones, xPts: res.sim.teams[id].xPts };
-  return [...trend.slice(0, -1), last];
 }
 
 async function runLeague(id) {
@@ -65,12 +77,16 @@ async function runLeague(id) {
   if (!entry?.data || entry.data.league.cup) return;
   const d = entry.data;
   try {
-    entry.res = await compute({ matches: d.matches, standings: d.standings, season: d.standings.season, zones: d.league.zones, track: [], sims: 5000, wantTrend: false, wantBacktest: false });
+    const [details, cups] = await Promise.all([detailsFor(id, d, []), loadCups(id).catch(() => [])]);
+    entry.res = await compute({ lg: id, matches: d.matches, standings: d.standings, season: d.standings.season, zones: d.league.zones, track: [], sims: 5000, cups, details });
   } catch (e) { console.error(e); }
   render();
 }
 
 // ---------- loading ----------
+// The learned in-play model (also used on the main thread for the match-centre timeline).
+fetch(new URL('../../model/inplay.json', import.meta.url)).then(r => r.json()).then(j => { S.ip = j; render(); }).catch(() => {});
+
 async function bootBra(force = false) {
   try {
     S.bra = await loadLeague('bra.1', { force });
@@ -80,17 +96,14 @@ async function bootBra(force = false) {
   let today = null;
   try { today = await loadToday('bra.1'); if (S.bra) mergeEvents(S.bra, today.events, today.teams); } catch {}
   render();
-  // Fast pass first (fit + predictions + season sim), while club schedules load in parallel.
-  const clubs = Promise.all(CLUBS.map(async id => {
+  await Promise.all(CLUBS.map(async id => {
     try {
       S.clubs[id] = await loadClubSchedule(id);
       if (today) mergeEvents({ matches: S.clubs[id].events, teams: S.clubs[id].teams }, today.events.filter(e => e.h === id || e.a === id), {});
     } catch {}
   }));
-  await runBra({ full: false });
-  await clubs;
   render();
-  await runBra({ full: true });
+  await runBra();
 }
 
 async function ensureLeague(id) {
@@ -113,6 +126,8 @@ async function loadMatch(lg, id) {
   try {
     S.match.data = await loadSummary(lg, id);
     S.match.error = false;
+    // Player-level detail for the post-match report (standout performers).
+    if (S.match.data.match?.done && !S.match.detail) S.match.detail = await loadDetail(lg, id).catch(() => null);
     // Keep the league dataset in step with the richer summary feed.
     const ds = lg === 'bra.1' ? S.bra : S.leagues[lg]?.data;
     if (ds && S.match.data.match) mergeEvents(ds, [S.match.data.match], S.match.data.teams);
@@ -152,9 +167,9 @@ async function tick() {
       S.updated = Date.now(); S.offline = false;
       if (finished) {
         try { data.standings = await loadStandings(id); Object.assign(data.teams, data.standings.teams); } catch {}
-        id === 'bra.1' ? runBra({ full: true }) : runLeague(id);
+        id === 'bra.1' ? runBra() : runLeague(id);
       } else if (before !== after || events.some(e => e.state === 'in')) {
-        id === 'bra.1' ? runBra({ full: false }) : runLeague(id);
+        id === 'bra.1' ? runBra() : runLeague(id);
       }
     } catch (e) { S.offline = true; }
   }
@@ -175,6 +190,7 @@ const PAGES = [
 function parseHash() {
   const parts = (location.hash.replace(/^#\/?/, '') || 'home').split('/').map(decodeURIComponent);
   if (parts[0] === 'match' && parts[1] && parts[2]) return { page: 'match', arg: `${parts[1]}/${parts[2]}` };
+  if (parts[0] === 'matches' && parts[1] && parts[2]) return { page: 'matches', arg: `${parts[1]}/${parts[2]}` };
   return { page: PAGES.some(p => p[0] === parts[0]) ? parts[0] : 'home', arg: parts[1] || null };
 }
 function onRoute() {
@@ -229,6 +245,12 @@ function renderStatus() {
   const txt = S.offline ? t('offline') : S.busy ? t('computing') : S.updated ? `${live ? t('live') + ' · ' : ''}${t('updated')} ${fmtTime(new Date(S.updated).toISOString())}` : t('loading');
   el.innerHTML = `<span class="pulse ${dot}"></span><span class="txt">${txt}</span>`;
   el.title = txt;
+  // Model health: green / amber / red dot linking to the explanation on the Model page.
+  const hp = document.getElementById('health'), info = healthInfo(S.braRes?.health);
+  if (hp) {
+    hp.hidden = !info;
+    if (info) { hp.className = `health-pill lvl-${info.level}`; hp.innerHTML = `<span class="hdot"></span><span class="txt">${info.label}</span>`; hp.title = [info.label, ...info.why].join('\n'); }
+  }
 }
 
 let lastHtml = '';
@@ -238,6 +260,7 @@ function render(scrollTop = false) {
   let html;
   try {
     html = page === 'match' ? matchView(S, ...arg.split('/'))
+      : page === 'matches' ? matchesListView(S, ...arg.split('/'))
       : page === 'clubs' ? clubsView(S, arg || 'gremio')
       : page === 'leagues' ? leaguesView(S, arg || 'bra.1')
       : page === 'model' ? modelView(S)
@@ -248,7 +271,7 @@ function render(scrollTop = false) {
   // Only touch the DOM when something visible changed (keeps images, focus and hover stable).
   if (next !== lastHtml) { app.innerHTML = next; lastHtml = next; }
   if (scrollTop) { scrollTo(0, 0); app.focus({ preventScroll: true }); } else scrollTo(0, y);
-  document.title = `GreNal Lab — ${page === 'match' ? t('matchCentre') : t(PAGES.find(p => p[0] === page)[1])}`;
+  document.title = `GreNal Lab — ${page === 'match' ? t('matchCentre') : page === 'matches' ? t('fixtures') : t(PAGES.find(p => p[0] === page)[1])}`;
 }
 
 // ---------- boot ----------

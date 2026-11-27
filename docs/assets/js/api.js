@@ -3,7 +3,7 @@
 
 const SITE = 'https://site.api.espn.com/apis/site/v2/sports/soccer';
 const STAND = 'https://site.api.espn.com/apis/v2/sports/soccer';
-const PREFIX = 'placar.v1.';
+const PREFIX = 'placar.v2.';
 
 export const GREMIO = '6273';
 export const INTER = '1936';
@@ -11,7 +11,7 @@ export const CLUBS = [GREMIO, INTER];
 
 // zones: [from, to, key]; `cross` = season spans two calendar years; `cup` = no league model.
 export const LEAGUES = [
-  { id: 'bra.1', name: 'Brasileirão Série A', flag: '🇧🇷', years: 3, zones: [[1, 6, 'libertadores'], [7, 12, 'sudamericana'], [17, 20, 'relegation']] },
+  { id: 'bra.1', name: 'Brasileirão Série A', flag: '🇧🇷', years: 1, zones: [[1, 6, 'libertadores'], [7, 12, 'sudamericana'], [17, 20, 'relegation']] },
   { id: 'bra.2', name: 'Brasileirão Série B', flag: '🇧🇷', zones: [[1, 4, 'promotion'], [17, 20, 'relegation']] },
   { id: 'bra.copa_do_brazil', name: 'Copa do Brasil', flag: '🇧🇷', cup: true },
   { id: 'conmebol.libertadores', name: 'Copa Libertadores', flag: '🌎', cup: true },
@@ -95,6 +95,11 @@ export function normEvent(e, teams, leagueId) {
   const state = st.type?.state || 'pre';
   const name = st.type?.name || '';
   const sot = x => { const s = (x.statistics || []).find(s => s.name === 'shotsOnTarget'); return s ? +s.displayValue : null; };
+  // Bookmaker moneylines (closing if available, else opening).
+  const ml = c.odds?.[0]?.moneyline;
+  const line = side => { const v = ml?.[side]?.close?.odds ?? ml?.[side]?.open?.odds; return v == null || v === 'OFF' ? null : +String(v).replace('+', ''); };
+  const odds = ml && line('home') != null && line('away') != null && line('draw') != null ? { h: line('home'), d: line('draw'), a: line('away'), ou: c.odds?.[0]?.overUnder ?? null } : null;
+  const reds = id => (c.details || []).filter(x => x.redCard && x.team?.id === id).length;
   return {
     id: e.id, date: e.date, lg: e.league?.slug || leagueId,
     lgName: e.league?.abbreviation || e.league?.name || null,
@@ -105,8 +110,10 @@ export function normEvent(e, teams, leagueId) {
     clock: st.displayClock || '', minute: st.clock != null ? Math.floor(st.clock / 60) : null, period: st.period || 0,
     h: h.team.id, a: a.team.id, hg: scoreOf(h.score), ag: scoreOf(a.score),
     hst: sot(h), ast: sot(a),
-    neutral: !!c.neutralSite, venue: c.venue?.fullName || '',
-    round: e.week?.number ?? null,
+    neutral: !!c.neutralSite, venue: c.venue?.fullName || '', city: c.venue?.address?.city || '',
+    round: e.week?.number ?? null, odds, redH: reds(h.team.id), redA: reds(a.team.id),
+    // Team match stats (shots, possession, corners…) used by the feature engine.
+    ts: Object.fromEntries(c.competitors.map(x => [x.team.id, Object.fromEntries((x.statistics || []).map(s => [s.name, +s.displayValue]))])),
   };
 }
 
@@ -200,6 +207,85 @@ export async function loadClubSchedule(teamId) {
   const out = { teams, events: [...byId.values()].sort((p, q) => Date.parse(p.date) - Date.parse(q.date)) };
   cacheSet(key, out);
   return out;
+}
+
+// Compact one match summary: line-ups with minutes played, per-player stats, timed events, odds.
+export function compactSummary(d, lg) {
+  const comp = d.header?.competitions?.[0];
+  if (!comp) return null;
+  const home = comp.competitors.find(c => c.homeAway === 'home'), away = comp.competitors.find(c => c.homeAway === 'away');
+  const minuteOf = cl => { const m = /(\d+)'(?:\+(\d+))?/.exec(cl?.displayValue || ''); return m ? +m[1] + (m[2] ? +m[2] : 0) : (cl?.value != null ? Math.ceil(cl.value / 60) : null); };
+  const events = [];
+  let end = 90;
+  for (const e of d.keyEvents || []) {
+    const tx = (e.type?.text || '').toLowerCase(), min = minuteOf(e.clock);
+    if (min != null) end = Math.max(end, min);
+    const ids = (e.participants || []).map(p => p.athlete?.id).filter(Boolean);
+    let k = null;
+    if (e.scoringPlay || tx === 'goal' || tx.includes('goal -') || tx.includes('penalty - scored') || tx.includes('own goal')) k = 'goal';
+    else if (tx.includes('red') || tx.includes('second yellow')) k = 'red';
+    else if (tx.includes('yellow')) k = 'yellow';
+    else if (tx.includes('substitution')) k = 'sub';
+    if (!k) continue;
+    events.push({ k, min, team: e.team?.id || null, ids, og: /own goal/i.test(e.text || e.type?.text || ''), pen: /penalty/i.test(e.type?.text || e.text || '') });
+  }
+  const players = [];
+  for (const r of d.rosters || []) {
+    for (const p of r.roster || []) {
+      const st = Object.fromEntries((p.stats || []).map(s => [s.name, s.value]));
+      const id = p.athlete?.id;
+      if (!id) continue;
+      const subOut = events.find(e => e.k === 'sub' && e.team === r.team?.id && e.ids[1] === id);
+      const subIn = events.find(e => e.k === 'sub' && e.team === r.team?.id && e.ids[0] === id);
+      const red = events.find(e => e.k === 'red' && e.ids[0] === id);
+      const on = p.starter ? 0 : subIn ? subIn.min : null;
+      const off = (subOut && subOut.min) ?? (red && red.min) ?? (on != null ? end : null);
+      players.push({
+        t: r.team?.id, id, n: p.athlete?.displayName || '', pos: p.position?.abbreviation || '', s: p.starter ? 1 : 0,
+        on, off, g: st.totalGoals || 0, a: st.goalAssists || 0, sh: st.totalShots || 0, sot: st.shotsOnTarget || 0,
+        yc: st.yellowCards || 0, rc: st.redCards || 0, sv: st.saves || 0, gc: st.goalsConceded || 0, fc: st.foulsCommitted || 0, fs: st.foulsSuffered || 0, og: st.ownGoals || 0,
+      });
+    }
+  }
+  const stats = Object.fromEntries((d.boxscore?.teams || []).map(t => [t.team.id, Object.fromEntries((t.statistics || []).map(s => [s.name, +s.displayValue]))]));
+  const pc = (d.pickcenter || [])[0];
+  const odds = pc && pc.homeTeamOdds?.moneyLine != null ? {
+    h: pc.homeTeamOdds.moneyLine, a: pc.awayTeamOdds?.moneyLine, d: pc.drawOdds?.moneyLine ?? null,
+    ou: pc.overUnder ?? null, over: pc.overOdds ?? null, under: pc.underOdds ?? null,
+  } : null;
+  return {
+    id: d.header?.id, lg, date: comp.date, h: home?.team?.id, a: away?.team?.id, state: comp.status?.type?.state || 'pre',
+    hg: home?.score != null ? +home.score : null, ag: away?.score != null ? +away.score : null,
+    end, events, players, stats, odds, formation: Object.fromEntries((d.rosters || []).map(r => [r.team?.id, r.formation || ''])),
+  };
+}
+
+// Compact line-ups / minute-level events for the feature engine (browser side), cached locally.
+export async function loadDetail(lgId, eventId, { maxAgeMs = 30 * 864e5 } = {}) {
+  const key = `det.${eventId}`;
+  const cached = cacheGet(key, maxAgeMs);
+  // Finished matches never change; anything else (line-ups pending, in play) is refreshed every 10 minutes.
+  if (cached && (cached.state === 'post' || cacheGet(key, 10 * 6e4))) return cached;
+  const d = await getJSON(`${SITE}/${encodeURIComponent(lgId)}/summary?event=${encodeURIComponent(eventId)}`);
+  const c = compactSummary(d, lgId);
+  if (c) cacheSet(key, c);
+  return c;
+}
+
+// Cup / state-championship fixtures for rest-day and congestion features.
+export const CUPS_FOR = {
+  'bra.1': ['bra.copa_do_brazil', 'conmebol.libertadores', 'conmebol.sudamericana', 'bra.copa_do_nordeste', 'bra.camp.paulista', 'bra.camp.carioca', 'bra.camp.mineiro', 'bra.camp.gaucho'],
+  'bra.2': ['bra.copa_do_brazil', 'bra.copa_do_nordeste', 'bra.camp.paulista', 'bra.camp.carioca', 'bra.camp.mineiro', 'bra.camp.gaucho'],
+  'arg.1': ['conmebol.libertadores', 'conmebol.sudamericana'],
+  'eng.1': ['uefa.champions', 'uefa.europa'], 'esp.1': ['uefa.champions', 'uefa.europa'], 'ita.1': ['uefa.champions', 'uefa.europa'],
+  'ger.1': ['uefa.champions', 'uefa.europa'], 'fra.1': ['uefa.champions', 'uefa.europa'], 'por.1': ['uefa.champions', 'uefa.europa'], 'ned.1': ['uefa.champions', 'uefa.europa'],
+};
+export async function loadCups(lgId) {
+  const Y = new Date().getUTCFullYear();
+  // The trained snapshot already knows older fixtures; early in the year last year's cups still matter for rest days.
+  const years = new Date().getUTCMonth() < 2 ? [Y - 1, Y] : [Y];
+  const lists = await Promise.all((CUPS_FOR[lgId] || []).flatMap(c => years.map(y => seasonEvents(c, y, {}, y < Y ? 7 * 864e5 : 60 * 6e4).catch(() => []))));
+  return lists.flat().map(e => ({ id: e.id, date: e.date, h: e.h, a: e.a, done: e.done, state: e.state }));
 }
 
 // Match centre: key events, team stats, line-ups and commentary for one match.

@@ -241,9 +241,19 @@ function sampleScore(lh, la, rho, r) {
   }
 }
 
-// table: [{id, pts, w, gd, gf, gp}], fixtures: [{h, a, date}]
+// Sample a final score from a live distribution: [[home, away, p], …].
+function sampleDist(dist, r) {
+  let u = r();
+  for (const [x, y, p] of dist) { u -= p; if (u <= 0) return [x, y]; }
+  const last = dist[dist.length - 1];
+  return [last[0], last[1]];
+}
+
+// table: [{id, pts, w, gd, gf, gp}], fixtures: [{id, h, a, date}]
 // Returns per-team position distributions, expected final points and per-round points trajectories.
-export function simulateSeason(model, table, fixtures, { sims = 10000, seed = 7, track = [], safetyRank = 0 } = {}) {
+// With `lambdas` (Map fixture id → { lh, la, dist? }) each match uses that forecast (the ML model / market),
+// with per-simulation team-strength noise; `dist` (live score distribution) is sampled for matches in play.
+export function simulateSeason(model, table, fixtures, { sims = 10000, seed = 7, track = [], safetyRank = 0, lambdas = null, noise = 0.07 } = {}) {
   const r = rng(seed);
   const ids = table.map(t => t.id), N = ids.length, idx = new Map(ids.map((id, i) => [id, i]));
   const posCount = ids.map(() => new Float64Array(N));
@@ -263,8 +273,10 @@ export function simulateSeason(model, table, fixtures, { sims = 10000, seed = 7,
   const att = new Float64Array(N), def = new Float64Array(N), ha = new Float64Array(N);
   for (let s = 0; s < sims; s++) {
     for (let i = 0; i < N; i++) {
-      const t = table[i], R = rating(model, t.id);
+      const t = table[i];
       pts[i] = t.pts; w[i] = t.w; gd[i] = t.gd; gf[i] = t.gf;
+      if (lambdas) { att[i] = gauss(r) * noise; def[i] = gauss(r) * noise; continue; }
+      const R = rating(model, t.id);
       att[i] = R.att + gauss(r) * R.sdA * 0.7;
       def[i] = R.def + gauss(r) * R.sdD * 0.7;
       ha[i] = R.ha || 0;
@@ -273,10 +285,12 @@ export function simulateSeason(model, table, fixtures, { sims = 10000, seed = 7,
     for (let fi = 0; fi < fx.length; fi++) {
       const f = fx[fi];
       const hi = idx.get(f.h), ai = idx.get(f.a);
-      const lh = Math.exp(model.mu + model.home + ha[hi] + att[hi] - def[ai]);
-      const la = Math.exp(model.mu + att[ai] - def[hi]);
+      const Lf = lambdas?.get(f.id);
+      const lh = Lf ? Lf.lh * Math.exp(att[hi] - def[ai]) : Math.exp(model.mu + model.home + ha[hi] + att[hi] - def[ai]);
+      const la = Lf ? Lf.la * Math.exp(att[ai] - def[hi]) : Math.exp(model.mu + att[ai] - def[hi]);
       let x, y;
-      if (f.state === 'in' && f.hg != null) {
+      if (Lf?.dist) [x, y] = sampleDist(Lf.dist, r);
+      else if (f.state === 'in' && f.hg != null) {
         // Live match: only the minutes left are simulated, on top of the current score.
         const left = Math.max(0, (93 - Math.min(f.minute ?? 0, 93)) / 93) * 1.1;
         x = f.hg + samplePoisson(lh * left, r); y = f.ag + samplePoisson(la * left, r);

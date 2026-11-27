@@ -286,6 +286,36 @@ a.row:hover { background: var(--fill); }
 .tile .desc { font-size: 12px; color: var(--ink-3); margin-top: 2px; line-height: 1.35; }
 .legend i.ref { height: 1px; }
 
+/* ---------- model health ---------- */
+.health-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--ink-2); padding: 5px 10px; border-radius: 999px; background: var(--fill); white-space: nowrap; }
+.health-pill[hidden] { display: none; }
+.hdot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); flex: none; }
+.lvl-1 .hdot { background: var(--warn); } .lvl-2 .hdot { background: var(--crit); }
+.health-status { display: flex; align-items: center; gap: 8px; font-size: 16px; margin-bottom: 8px; }
+.health-status .hdot { width: 12px; height: 12px; }
+.plain-list li { padding-left: 0; grid-template-columns: 1fr !important; }
+
+/* ---------- analysis articles ---------- */
+.analysis .kicker { margin: 0 0 4px; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
+.analysis h2 { font-size: clamp(20px, 3vw, 26px); line-height: 1.2; }
+.analysis p { color: var(--ink-2); max-width: 78ch; margin: 0 0 10px; }
+.analysis p b, .analysis li b { color: var(--ink); }
+.analysis .lede { font-size: 16px; color: var(--ink); }
+.an-h { margin: 18px 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-3); }
+.factors { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.factors li { display: grid; grid-template-columns: 56px 1fr; gap: 12px; align-items: start; color: var(--ink-2); font-size: 14.5px; }
+.fbar { height: 6px; border-radius: 3px; margin-top: 8px; background: linear-gradient(90deg, var(--accent) var(--w), var(--fill-2) var(--w)); }
+.fbar.neutral { background: var(--fill-2); }
+.news p { margin-bottom: 10px; }
+.num-table td:first-child { color: var(--ink-2); }
+.see-all { font-weight: 600; font-size: 14px; white-space: nowrap; align-self: center; }
+.analysis .see-all { display: inline-block; margin-top: 6px; }
+.imp { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.imp li { display: grid; grid-template-columns: minmax(140px, 1.2fr) 2fr 48px; gap: 10px; align-items: center; font-size: 13.5px; }
+.imp i { height: 8px; border-radius: 4px; background: linear-gradient(90deg, var(--accent) var(--w), var(--fill) var(--w)); }
+.imp b { text-align: right; font-variant-numeric: tabular-nums; }
+@media (max-width: 760px) { .health-pill .txt { display: none; } .imp li { grid-template-columns: 1fr 1fr 44px; } }
+
 /* ---------- match centre ---------- */
 .back { display: inline-block; margin: 4px 4px 14px; font-weight: 600; }
 .mc-hero { text-align: center; }

@@ -1,25 +1,30 @@
-// Web Worker: fits the model, predicts fixtures, simulates the season, rebuilds the
-// historical prediction trend and runs a live backtest — off the UI thread.
-import { fitModel, predictMatch, predictLive, simulateSeason, backtest } from './model.js';
+// Web Worker: the self-updating model.
+// 1. loads the trained snapshot (docs/model/*.json, produced on the trainer's PC)
+// 2. replays every match played since then through the feature engine (team + player state catch up)
+// 3. recalibrates against those results, and checks whether retraining is due (model health)
+// 4. forecasts every pending fixture (line-ups, market odds and live state when available)
+// 5. simulates the rest of the season
+import { Engine } from './features.js';
+import { predictGoals, explainGoals, scoreMatrix, summarise, marketProbs, liveDistribution } from './ml.js';
+import { simulateSeason } from './model.js';
 
 const DAY = 864e5;
+let assets = null;
 
-function knownTeams(matches, season) {
-  const prev = matches.filter(m => m.season === season - 1 && m.done);
-  return prev.length ? new Set(prev.flatMap(m => [m.h, m.a])) : null;
-}
-
-// Table as of a timestamp, built from results (used to reconstruct past outlooks).
-function tableAt(ids, matches, t) {
-  const T = new Map(ids.map(id => [id, { id, pts: 0, w: 0, gd: 0, gf: 0, gp: 0 }]));
-  for (const m of matches) {
-    if (!m.done || Date.parse(m.date) >= t) continue;
-    const h = T.get(m.h), a = T.get(m.a);
-    if (!h || !a) continue;
-    h.gp++; a.gp++; h.gf += m.hg; a.gf += m.ag; h.gd += m.hg - m.ag; a.gd += m.ag - m.hg;
-    if (m.hg > m.ag) { h.pts += 3; h.w++; } else if (m.hg < m.ag) { a.pts += 3; a.w++; } else { h.pts++; a.pts++; }
-  }
-  return [...T.values()];
+async function loadAssets() {
+  if (assets) return assets;
+  const get = async (f, optional = false) => {
+    try {
+      const r = await fetch(new URL(`../../model/${f}`, import.meta.url));
+      if (!r.ok) throw new Error(f);
+      return await r.text();
+    } catch (e) { if (optional) return null; throw e; }
+  };
+  const [state, model, inplay, priors, trend, report] = await Promise.all([
+    get('state.json'), get('model.json'), get('inplay.json'), get('priors.json', true), get('trend.json', true), get('report.json', true)]);
+  assets = { state, model: JSON.parse(model), inplay: JSON.parse(inplay), priors: JSON.parse(priors || '{}'),
+    trend: JSON.parse(trend || '{}'), report: JSON.parse(report || '{}') };
+  return assets;
 }
 
 function zoneProbs(pos, zones) {
@@ -33,106 +38,172 @@ function zoneProbs(pos, zones) {
   return out;
 }
 
-export function run({ matches, standings, season, zones, track, sims = 10000, extras = [], wantTrend, wantBacktest, wantPrior = true, trendCache = {} }) {
-  const now = Date.now();
-  const known = knownTeams(matches, season);
-  const model = fitModel(matches, now, { knownTeams: known });
-  const res = { model: { mu: model.mu, home: model.home, rho: model.rho, teams: model.teams, n: model.n } };
-
-  // Predictions for every unfinished league fixture (+ extra cross-competition fixtures).
-  const preds = {};
-  const pending = matches.filter(m => !m.done);
-  for (const m of [...pending, ...extras]) {
-    if (!model.teams[m.h] || !model.teams[m.a]) continue;
-    const p = predictMatch(model, m.h, m.a, m.neutral);
-    const n = m.neutral ? p : predictMatch(model, m.h, m.a, true);
-    preds[m.id] = { pH: p.pH, pD: p.pD, pA: p.pA, lh: p.lh, la: p.la, over25: p.over25, btts: p.btts, top: p.top, neutral: { pH: n.pH, pD: n.pD, pA: n.pA } };
-    if (m.state === 'in' && m.hg != null) preds[m.id].live = predictLive(model, m.h, m.a, m.hg, m.ag, m.minute, m.neutral);
+// Expected goals that reproduce the market's home/away balance, keeping the model's total goals.
+function lambdasFromMarket(mk, total, rho) {
+  let lo = 0.05, hi = 0.95;
+  const target = mk.pH - mk.pA;
+  for (let i = 0; i < 30; i++) {
+    const s = (lo + hi) / 2, p = summarise(scoreMatrix(s * total, (1 - s) * total, rho));
+    if (p.pH - p.pA < target) lo = s; else hi = s;
   }
-  // Pre-match probabilities for finished matches of this season ("was it a surprise?").
-  const seasonDone = wantPrior ? matches.filter(m => m.done && m.season === season) : [];
+  const s = (lo + hi) / 2;
+  return { lh: s * total, la: (1 - s) * total };
+}
+
+const rpsOf = (p, o) => { const c1 = p[0] - (o === 0), c2 = p[0] + p[1] - (o <= 1); return (c1 * c1 + c2 * c2) / 2; };
+
+// Team news for the narrative: who usually plays, who is out, who is suspended.
+function teamNews(eng, teamId, xi, confirmed) {
+  const name = id => eng.players[id]?.name || '';
+  const usual = eng.usualXI(teamId);
+  const missing = usual.filter(id => !xi.includes(id)).map(id => ({ id, name: name(id), susp: !!eng.players[id]?.susp, pos: eng.players[id]?.pos }));
+  const inForm = xi.map(id => eng.players[id]).filter(Boolean).sort((a, b) => (b.ga90 || 0) - (a.ga90 || 0)).slice(0, 3)
+    .filter(p => (p.ga90 || 0) > 0.25).map(p => ({ name: p.name, ga90: p.ga90 }));
+  const top = xi.map(id => eng.players[id]).filter(Boolean).sort((a, b) => (b.o + b.d) - (a.o + a.d)).slice(0, 3).map(p => p.name);
+  return { confirmed, xi: xi.map(name).filter(Boolean), missing, inForm, top };
+}
+
+function teamProfile(eng, id) {
+  const t = eng.teams[id];
+  if (!t) return null;
+  const keys = ['gf', 'ga', 'xg', 'xga', 'sh', 'sha', 'sot', 'sota', 'pos', 'ppg5', 'ppg10', 'ppgH', 'ppgA', 'fin', 'finA', 'elo', 'att', 'def'];
+  const out = Object.fromEntries(keys.map(k => [k, t[k]]));
+  out.lastApp = t.apps[t.apps.length - 1] || null;
+  return out;
+}
+
+export async function run(p) {
+  const A = await loadAssets();
+  const { model, inplay } = A;
+  const eng = Engine.fromJSON(JSON.parse(A.state));
+  const snapshotAsOf = eng.asOf;
+  const details = p.details || {};
+  const rho = model.rho;
+
+  // ---- 1. catch up: replay everything since the snapshot ----
+  const since = snapshotAsOf - 2 * DAY;
+  const timeline = [
+    ...p.matches.filter(m => m.done && Date.parse(m.date) > since).map(m => ({ m, k: 'L' })),
+    ...(p.cups || []).filter(m => (m.done || m.state === 'post') && Date.parse(m.date) > since).map(m => ({ m, k: 'C' })),
+  ].sort((a, b) => Date.parse(a.m.date) - Date.parse(b.m.date));
+  const replayed = [];
+  for (const { m, k } of timeline) {
+    if (k === 'C') { eng.appearance(m.h, m.date); eng.appearance(m.a, m.date); continue; }
+    if (eng.seen[m.id] || m.hg == null) continue;
+    const det = details[m.id]?.players?.length ? details[m.id] : null;
+    const f = eng.features(m, det);
+    replayed.push({ m, lh: predictGoals(model, f.home), la: predictGoals(model, f.away) });
+    eng.update(m, det);
+  }
+
+  // ---- 2. self-correction: are we running high or low on goals since training? ----
+  const tau = 40;
+  const sumG = replayed.reduce((s, r) => s + r.m.hg + r.m.ag, 0), sumL = replayed.reduce((s, r) => s + r.lh + r.la, 0);
+  const k = Math.min(1.15, Math.max(0.87, (sumG + tau) / (sumL + tau)));
+  const recentRps = replayed.length ? replayed.reduce((s, r) => {
+    const q = summarise(scoreMatrix(r.lh * k, r.la * k, rho)), o = r.m.hg > r.m.ag ? 0 : r.m.hg === r.m.ag ? 1 : 2;
+    return s + rpsOf([q.pH, q.pD, q.pA], o);
+  }, 0) / replayed.length : null;
+
+  // Pre-match forecasts of finished matches: out-of-sample history from training + replayed ones.
   const prior = {};
-  const weeks = new Map();
-  for (const m of seasonDone) {
-    const wk = Math.floor(Date.parse(m.date) / (7 * DAY));
-    if (!weeks.has(wk)) weeks.set(wk, []);
-    weeks.get(wk).push(m);
-  }
-  for (const [wk, list] of weeks) {
-    const t = Math.min(...list.map(m => Date.parse(m.date)));
-    const mdl = fitModel(matches, t, { knownTeams: known });
-    for (const m of list) {
-      const p = predictMatch(mdl, m.h, m.a, m.neutral);
-      prior[m.id] = { pH: p.pH, pD: p.pD, pA: p.pA };
-    }
-  }
-  res.prior = prior;
-  res.preds = preds;
+  for (const [id, v] of Object.entries(A.priors)) prior[id] = { pH: v[0], pD: v[1], pA: v[2], lh: v[3], la: v[4] };
+  for (const r of replayed) { const q = summarise(scoreMatrix(r.lh * k, r.la * k, rho)); prior[r.m.id] = { pH: q.pH, pD: q.pD, pA: q.pA, lh: r.lh * k, la: r.la * k }; }
 
-  // Season simulation (single-table leagues only).
-  const table = standings?.groups?.length === 1 ? standings.groups[0].rows : null;
-  if (table && table.length) {
+  // ---- 3. forecasts for every pending fixture (+ other-competition fixtures of tracked clubs) ----
+  const preds = {}, lambdas = new Map();
+  const focus = new Set(p.focus || []);
+  const pending = [...p.matches.filter(m => !m.done), ...(p.extras || [])].sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+  const hadNext = new Set(); // a suspension only applies to the club's next match
+  for (const m of pending) {
+    if (!eng.teams[m.h] || !eng.teams[m.a]) continue;
+    const det = details[m.id]?.players?.filter(x => x.s).length >= 18 ? details[m.id] : null;
+    const f = eng.features(m, det, { servedSusp: new Set([m.h, m.a].filter(t => hadNext.has(t))) });
+    hadNext.add(m.h); hadNext.add(m.a);
+    let lh = predictGoals(model, f.home) * k, la = predictGoals(model, f.away) * k;
+    const mdl = summarise(scoreMatrix(lh, la, rho));
+    const mk = m.odds ? marketProbs(m.odds) : null;
+    const w = model.marketWeight ?? 1;
+    let fin = { pH: mdl.pH, pD: mdl.pD, pA: mdl.pA }, source = 'model';
+    if (mk && w > 0) {
+      fin = { pH: w * mk.pH + (1 - w) * mdl.pH, pD: w * mk.pD + (1 - w) * mdl.pD, pA: w * mk.pA + (1 - w) * mdl.pA };
+      ({ lh, la } = lambdasFromMarket(fin, lh + la, rho));
+      source = 'market';
+    }
+    const grid = summarise(scoreMatrix(lh, la, rho));
+    const pr = { ...fin, lh, la, over25: grid.over25, btts: grid.btts, top: grid.top, source,
+      model: { pH: mdl.pH, pD: mdl.pD, pA: mdl.pA, lh: predictGoals(model, f.home) * k, la: predictGoals(model, f.away) * k }, market: mk, lineupsConfirmed: !!det };
+    if (m.state === 'in' && m.hg != null) {
+      const L = liveDistribution(inplay, lh, la, { minute: m.minute ?? 0, hg: m.hg, ag: m.ag, redH: m.redH || 0, redA: m.redA || 0 });
+      const st = { minute: m.minute ?? 0, redH: m.redH || 0, redA: m.redA || 0 };
+      const ifH = liveDistribution(inplay, lh, la, { ...st, hg: m.hg + 1, ag: m.ag }), ifA = liveDistribution(inplay, lh, la, { ...st, hg: m.hg, ag: m.ag + 1 });
+      pr.live = { pH: L.pH, pD: L.pD, pA: L.pA, lhLeft: L.lhLeft, laLeft: L.laLeft, ifH: { pH: ifH.pH, pD: ifH.pD, pA: ifH.pA }, ifA: { pH: ifA.pH, pD: ifA.pD, pA: ifA.pA } };
+      lambdas.set(m.id, { lh, la, dist: [...L.dist].map(([key, v]) => [...key.split('|').map(Number), v]).sort((a, b) => b[2] - a[2]) });
+    } else lambdas.set(m.id, { lh, la });
+    if (focus.has(m.id) || m.state === 'in') {
+      const eh = explainGoals(model, f.home), ea = explainGoals(model, f.away);
+      pr.explain = Object.fromEntries(Object.keys(eh.groups).map(g => [g, { home: eh.groups[g], away: ea.groups[g] }]));
+      pr.features = { home: f.home, away: f.away };
+      pr.news = { home: teamNews(eng, m.h, f.lineups.home || [], !!det), away: teamNews(eng, m.a, f.lineups.away || [], !!det) };
+      pr.profile = { home: teamProfile(eng, m.h), away: teamProfile(eng, m.a) };
+    }
+    preds[m.id] = pr;
+  }
+
+  // ---- 4. season simulation ----
+  const res = { preds, prior, replayed: replayed.length, calib: k };
+  const table = p.standings?.groups?.length === 1 ? p.standings.groups[0].rows : null;
+  if (table?.length) {
     const ids = new Set(table.map(r => r.id));
-    const fixtures = matches.filter(m => !m.done && m.season === season && ids.has(m.h) && ids.has(m.a));
+    const fixtures = p.matches.filter(m => !m.done && m.season === p.season && ids.has(m.h) && ids.has(m.a) && lambdas.has(m.id));
     if (fixtures.length) {
-      const sim = simulateSeason(model, table.map(r => ({ id: r.id, pts: r.pts, w: r.w, gd: r.gd, gf: r.gf })), fixtures, { sims, track, safetyRank: zones?.find(z => z[2] === 'relegation')?.[0] });
+      const sim = simulateSeason({ rho }, table.map(r => ({ id: r.id, pts: r.pts, w: r.w, gd: r.gd, gf: r.gf })), fixtures,
+        { sims: p.sims || 10000, track: p.track || [], safetyRank: p.zones?.find(z => z[2] === 'relegation')?.[0], lambdas });
       res.sim = { sims: sim.sims, teams: {}, trajectories: sim.trajectories, safety: sim.safety, conditional: {}, finishAbove: sim.finishAbove };
+      for (const [id, v] of Object.entries(sim.teams)) res.sim.teams[id] = { ...v, zones: zoneProbs(v.pos, p.zones) };
       for (const [id, c] of Object.entries(sim.conditional || {})) {
         res.sim.conditional[id] = { matchId: c.matchId, h: c.h, a: c.a };
-        for (const r of ['W', 'D', 'L']) res.sim.conditional[id][r] = { n: c[r].n, zones: zoneProbs(c[r].pos, zones) };
+        for (const r of ['W', 'D', 'L']) res.sim.conditional[id][r] = { n: c[r].n, zones: zoneProbs(c[r].pos, p.zones) };
       }
-      for (const [id, v] of Object.entries(sim.teams)) res.sim.teams[id] = { ...v, zones: zoneProbs(v.pos, zones) };
       res.remaining = Object.fromEntries(table.map(r => [r.id, fixtures.filter(f => f.h === r.id || f.a === r.id).length]));
     }
-    // Weekly reconstruction of the outlook for tracked clubs, using only data known at the time.
-    if (wantTrend && track.length) {
-      const all = matches.filter(m => m.season === season && ids.has(m.h) && ids.has(m.a));
-      const start = Math.min(...all.map(m => Date.parse(m.date)));
-      const trend = [];
-      for (let t = start + 14 * DAY; t < now; t += 7 * DAY) {
-        // Past weeks never change: reuse points the page cached from earlier visits.
-        if (trendCache[t]) { trend.push(trendCache[t]); continue; }
-        const mdl = fitModel(matches, t, { knownTeams: known });
-        const fx = all.filter(m => Date.parse(m.date) >= t);
-        if (!fx.length) break;
-        const s = simulateSeason(mdl, tableAt([...ids], all, t), fx, { sims: 800, seed: 11 });
-        const point = { t };
-        for (const id of track) if (s.teams[id]) point[id] = { ...zoneProbs(s.teams[id].pos, zones), xPts: s.teams[id].xPts };
-        trend.push(point);
-      }
-      if (res.sim) {
-        const point = { t: now };
-        for (const id of track) if (res.sim.teams[id]) point[id] = { ...res.sim.teams[id].zones, xPts: res.sim.teams[id].xPts };
-        trend.push(point);
-      }
-      res.trend = trend;
+    // Season trend: weekly points computed at training time, plus today's point.
+    const hist = A.trend?.[p.lg]?.[p.season] || [];
+    res.trend = hist.map(pt => ({ t: pt.t, ...Object.fromEntries((p.track || []).filter(id => pt.teams[id]).map(id => [id, pt.teams[id]])) }));
+    if (res.sim) {
+      const now = { t: Date.now() };
+      for (const id of p.track || []) if (res.sim.teams[id]) now[id] = { ...res.sim.teams[id].zones, xPts: res.sim.teams[id].xPts };
+      res.trend.push(now);
     }
   }
 
-  // Live walk-forward backtest over the last ~15 months.
-  if (wantBacktest) {
-    const done = matches.filter(m => m.done);
-    if (done.length > 200) {
-      const end = new Date(now).toISOString();
-      const startD = new Date(now - 450 * DAY).toISOString();
-      const bt = backtest(matches, startD, end, { knownTeams: known });
-      const hist = done.filter(m => Date.parse(m.date) < Date.parse(startD));
-      const base = ['H', 'D', 'A'].map(o => hist.filter(m => (m.hg > m.ag ? 'H' : m.hg === m.ag ? 'D' : 'A') === o).length / Math.max(1, hist.length));
-      const test = done.filter(m => Date.parse(m.date) >= Date.parse(startD));
-      let bRps = 0, bLL = 0;
-      for (const m of test) {
-        const oi = m.hg > m.ag ? 0 : m.hg === m.ag ? 1 : 2;
-        const c1 = base[0] - (oi === 0), c2 = base[0] + base[1] - (oi <= 1);
-        bRps += (c1 * c1 + c2 * c2) / 2; bLL -= Math.log(base[oi]);
-      }
-      res.backtest = { ...bt, baseRps: bRps / test.length, baseLL: bLL / test.length, base, from: startD };
-    }
-  }
+  // ---- 5. ratings for charts (goals per match vs an average side), and model health ----
+  const L = eng.leagues[p.lg];
+  if (L) res.model = { mu: Math.log(L.goals / 2), home: L.home / 2, rho, teams: Object.fromEntries(Object.values(eng.teams).filter(t => t.lg === p.lg || p.matches.some(m => m.h === t.id)).map(t => [t.id, { att: t.att, def: t.def, ha: 0 }])) };
+  res.health = health(A, p, replayed.length, recentRps, k);
+  res.report = A.report;
+  res.trainedAt = model.trainedAt;
   return res;
 }
 
-if (typeof self !== "undefined") self.onmessage = e => {
+// When should the model be retrained? Reasons, in order of importance.
+function health(A, p, nReplayed, recentRps, k) {
+  const trained = Date.parse(A.model.trainedAt), ageDays = (Date.now() - trained) / DAY;
+  const reasons = [];
+  const trainedSeason = new Date(trained).getUTCFullYear();
+  if (p.season && p.season > trainedSeason && p.matches.some(m => m.done && m.season === p.season)) reasons.push({ level: 2, key: 'newSeason' });
+  if (ageDays > 180) reasons.push({ level: 2, key: 'old', days: Math.round(ageDays) });
+  else if (ageDays > 120) reasons.push({ level: 1, key: 'old', days: Math.round(ageDays) });
+  const tested = A.report?.folds?.at(-1)?.brasileirao?.rps;
+  if (recentRps != null && nReplayed >= 40 && tested && recentRps > tested + 0.012) reasons.push({ level: 1, key: 'drift', recent: recentRps, tested });
+  if (Math.abs(k - 1) > 0.1) reasons.push({ level: 1, key: 'calibration', k });
+  if (nReplayed > 250) reasons.push({ level: 1, key: 'catchup', n: nReplayed });
+  const level = reasons.reduce((m, r) => Math.max(m, r.level), 0);
+  return { level, reasons, ageDays: Math.round(ageDays), replayed: nReplayed, recentRps, tested, calib: k };
+}
+
+if (typeof self !== 'undefined' && typeof window === 'undefined') self.onmessage = async e => {
   const { id, payload } = e.data;
-  try { self.postMessage({ id, ok: true, result: run(payload) }); }
+  try { self.postMessage({ id, ok: true, result: await run(payload) }); }
   catch (err) { self.postMessage({ id, ok: false, error: String(err?.stack || err) }); }
 };

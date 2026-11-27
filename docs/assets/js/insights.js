@@ -1,7 +1,6 @@
 // Plain-language explanations generated from the model's numbers (EN / PT), entirely client-side.
 // Each insight is { tag, html }; rules decide what is worth saying, templates say it.
 import { getLang, pct, num, pp, pts, fmtDate, ordinal, t, ptArt } from './i18n.js';
-import { predictLive } from './model.js';
 import { esc } from './ui.js';
 
 const PT = () => getLang() === 'pt';
@@ -42,8 +41,8 @@ export function matchInsight(m, teams, pred, prior, model) {
     out.push(item('tagLive', PT()
       ? `Com cerca de ${left} minutos mais acréscimos pela frente, ${what}. O modelo ainda espera cerca de ${num(L.lhLeft + L.laLeft, 1)} gols até o apito final${lead ? `, e ${o(teams, lead)} precisa segurar a vantagem` : ''}.`
       : `With about ${left} minutes plus stoppage time left, ${what}. The model still expects around ${num(L.lhLeft + L.laLeft, 1)} more goals${lead ? `, and ${nm(teams, lead)} need to protect their lead` : ''}.`));
-    if (model) {
-      const ifH = predictLive(model, m.h, m.a, m.hg + 1, m.ag, min, m.neutral), ifA = predictLive(model, m.h, m.a, m.hg, m.ag + 1, min, m.neutral);
+    if (L.ifH && L.ifA) {
+      const { ifH, ifA } = L;
       out.push(item('tagLive', PT()
         ? `Próximo gol: se ${o(teams, m.h)} marcar, a chance de vitória ${d(teams, m.h)} vai a ${pct(ifH.pH)}; se ${o(teams, m.a)} marcar, a ${d(teams, m.a)} vai a ${pct(ifA.pA)}.`
         : `Next goal: if ${H} score, their win chance jumps to ${pct(ifH.pH)}; if ${A} score, theirs jumps to ${pct(ifA.pA)}.`));
@@ -95,7 +94,9 @@ export function outlookInsight(id, teams, table, sim, remaining, trend) {
   const sixteenth = table[15], seventeenth = table[16];
   const gapTxt = row.rank > 16
     ? (PT() ? `${ordinal(row.rank)} lugar, ${pts(sixteenth.pts - row.pts)} atrás ${d(teams, sixteenth.id)}, o primeiro time fora do Z4` : `in ${ordinal(row.rank)} place, ${pts(sixteenth.pts - row.pts)} behind ${nm(teams, sixteenth.id)}, the first club outside the drop zone`)
-    : (PT() ? `${ordinal(row.rank)} lugar, ${pts(row.pts - seventeenth.pts)} acima do Z4` : `in ${ordinal(row.rank)} place, ${pts(row.pts - seventeenth.pts)} clear of the drop zone`);
+    : row.pts === seventeenth.pts
+      ? (PT() ? `${ordinal(row.rank)} lugar, empatado em pontos com a zona de rebaixamento` : `in ${ordinal(row.rank)} place, level on points with the drop zone`)
+      : (PT() ? `${ordinal(row.rank)} lugar, ${pts(row.pts - seventeenth.pts)} acima do Z4` : `in ${ordinal(row.rank)} place, ${pts(row.pts - seventeenth.pts)} clear of the drop zone`);
   out.push(item('tagOutlook', PT()
     ? `${O(teams, id)} está em ${gapTxt}, com ${row.pts} pontos em ${row.gp} jogos e ${left} rodadas por disputar.`
     : `${T} are ${gapTxt}, with ${row.pts} points from ${row.gp} games and ${left} still to play.`));
