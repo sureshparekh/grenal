@@ -50,7 +50,7 @@ export function matchPreview(m, pred, teams, ctx = {}) {
       : `Neither side has a clear edge: ${B(H)} ${B(pct(pH))}, draw ${B(pct(pD))}, ${B(A)} ${B(pct(pA))}. The most likely score is ${drawScores[0]}.`)
     : (PT() ? `O resultado mais provável é vitória ${de(fav)} (${B(pct(pf))}), normalmente por ${favScores.join(or)}. O empate (${pct(pD)}, mais provável ${drawScores[0]}) é a segunda opção, e ${o(dog)} vence em ${pct(pu)} das vezes, em geral por ${dogScores[0]}.`
       : `The most likely result is ${an(fav)} ${B(fav)} win (${B(pct(pf))}), usually ${favScores.join(or)}. A draw (${pct(pD)}, most likely ${drawScores[0]}) is next, and ${B(dog)} win ${pct(pu)} of the time, typically ${dogScores[0]}.`);
-  return { H, A, headline, verdict, reasons: reasons(pred, H, A, teams, m, ctx), news: teamNews(pred, H, A), pred };
+  return { H, A, headline, verdict, reasons: reasons(pred, H, A, teams, m, ctx), stakes: ctx.stakes || [], news: teamNews(pred, H, A), pred };
 }
 
 // ---------- the reasons: one plain sentence each, most important first ----------
@@ -149,6 +149,7 @@ const PROB = (pred, H, A) => {
   const cell = (label, p, c) => `<div class="pt"><span class="pt-l"><i style="background:${c}"></i>${esc(label)}</span><span class="pt-v">${pct(p)}</span></div>`;
   return `<div class="ptrio">${cell(PT() ? `Vitória do ${H}` : `${H} win`, pred.pH, 'var(--home)')}${cell(PT() ? 'Empate' : 'Draw', pred.pD, 'var(--draw)')}${cell(PT() ? `Vitória do ${A}` : `${A} win`, pred.pA, 'var(--away)')}</div>`;
 };
+const STAKES = pv => (pv.stakes?.length ? `<h3 class="an-h">${PT() ? 'O que está em jogo' : 'What is at stake'}</h3><ul class="why">${pv.stakes.map(t => `<li><i class="neutral"></i><span>${t}</span></li>`).join('')}</ul>` : '');
 const REASONS = pv => (pv.reasons.length ? `<h3 class="an-h">${PT() ? 'Por quê' : 'Why'}</h3><ul class="why">${pv.reasons.map(r => `<li><i class="${r.side}"></i><span>${r.text}</span></li>`).join('')}</ul>` : '');
 
 export function renderPreviewSummary(pv, { title, sub, href } = {}) {
@@ -158,6 +159,7 @@ export function renderPreviewSummary(pv, { title, sub, href } = {}) {
     ${PROB(pv.pred, pv.H, pv.A)}
     <p class="lede">${pv.verdict}</p>
     ${REASONS(pv)}
+    ${STAKES(pv)}
     ${href ? `<a class="see-all" href="${href}">${PT() ? 'Abrir o jogo' : 'Open match'} ›</a>` : ''}
   </section>`;
 }
@@ -169,6 +171,7 @@ export function renderPreview(pv) {
     ${PROB(pv.pred, pv.H, pv.A)}
     <p class="lede">${pv.verdict}</p>
     ${REASONS(pv)}
+    ${STAKES(pv)}
     ${pv.news ? `<h3 class="an-h">${PT() ? 'Escalações' : 'Line-ups'}</h3>${pv.news}` : ''}
   </section>`;
 }

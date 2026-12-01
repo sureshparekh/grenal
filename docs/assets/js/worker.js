@@ -160,10 +160,22 @@ export async function run(p) {
   const table = p.standings?.groups?.length === 1 ? p.standings.groups[0].rows : null;
   if (table?.length) {
     const ids = new Set(table.map(r => r.id));
-    const fixtures = p.matches.filter(m => !m.done && m.season === p.season && ids.has(m.h) && ids.has(m.a) && lambdas.has(m.id));
+    let fixtures = p.matches.filter(m => !m.done && m.season === p.season && ids.has(m.h) && ids.has(m.a) && lambdas.has(m.id));
+    // ESPN keeps old "postponed" entries after the match is replayed under a new id: drop any that would give a
+    // club more games than the season has left (a double round-robin is 2 × (clubs − 1) games each).
+    const total = 2 * (table.length - 1), gp = Object.fromEntries(table.map(r => [r.id, r.gp]));
+    const left = id => fixtures.filter(f => f.h === id || f.a === id).length;
+    for (const f of [...fixtures].filter(x => x.postponed).sort((a, b) => Date.parse(a.date) - Date.parse(b.date))) {
+      if (gp[f.h] + left(f.h) > total || gp[f.a] + left(f.a) > total) fixtures = fixtures.filter(x => x !== f);
+    }
     if (fixtures.length) {
+      // Record every remaining fixture, so the roadmap can say what each result means for the tracked clubs.
+      const sorted = [...fixtures].sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+      const recFx = new Set(sorted.map(f => f.id));
       const sim = simulateSeason({ rho }, table.map(r => ({ id: r.id, pts: r.pts, w: r.w, gd: r.gd, gf: r.gf })), fixtures,
-        { sims: p.sims || 10000, track: p.track || [], safetyRank: p.zones?.find(z => z[2] === 'relegation')?.[0], lambdas });
+        { sims: p.sims || 10000, track: p.track || [], safetyRank: p.zones?.find(z => z[2] === 'relegation')?.[0], lambdas,
+          record: { fixtures: [...recFx], teams: p.track || [] } });
+      res.scenarios = scenarios(sim.records, sorted, p.track || [], p.zones || [], table.length, Object.fromEntries(table.map(r => [r.id, r.pts])));
       res.sim = { sims: sim.sims, teams: {}, trajectories: sim.trajectories, safety: sim.safety, conditional: {}, finishAbove: sim.finishAbove };
       for (const [id, v] of Object.entries(sim.teams)) res.sim.teams[id] = { ...v, zones: zoneProbs(v.pos, p.zones) };
       for (const [id, c] of Object.entries(sim.conditional || {})) {
@@ -189,6 +201,73 @@ export async function run(p) {
   res.report = A.report;
   res.trainedAt = model.trainedAt;
   return res;
+}
+
+// Roadmap for each tracked club and each target still open (stay up, top 12, top 6, title):
+//  path    : every remaining fixture of the club, and the chance of the target after a win / draw / defeat
+//  points  : final points → chance of the target (the points target), and current points
+//  others  : rival matches that change the target most (after the club's next result, and overall)
+//  joint   : the two most important rival matches together, for the club's next match (final-day combinations)
+function scenarios(rec, fixtures, track, zones, nTeams, curPts) {
+  if (!rec || !rec.fixtures.length) return null;
+  const relFrom = zones.find(z => z[2] === 'relegation')?.[0] ?? nTeams - 3;
+  const GOALS = [
+    { key: 'stay', test: r => r < relFrom }, { key: 'top12', test: r => r <= 12 },
+    { key: 'top6', test: r => r <= 6 }, { key: 'title', test: r => r === 1 },
+  ];
+  const kF = rec.fixtures.length, kT = rec.teams.length, S = rec.rank.length / Math.max(1, kT);
+  const slot = new Map(rec.fixtures.map((id, k) => [id, k]));
+  const fxById = new Map(fixtures.map(f => [f.id, f]));
+  const out = {};
+  rec.teams.forEach((club, ti) => {
+    const clubFx = fixtures.filter(f => f.h === club || f.a === club);
+    if (!clubFx.length) return;
+    const res = (s, f) => { const o = rec.out[s * kF + slot.get(f.id)]; return f.h === club ? o : 2 - o; }; // 0 win, 1 draw, 2 loss
+    const next = clubFx[0];
+    const goals = [];
+    for (const g of GOALS) {
+      const hit = new Uint8Array(S);
+      let tot = 0;
+      for (let s = 0; s < S; s++) { hit[s] = g.test(rec.rank[s * kT + ti]) ? 1 : 0; tot += hit[s]; }
+      const base = tot / S;
+      if (base < 0.005 || base > 0.995) continue; // already decided either way
+      // Match-by-match path.
+      const path = clubFx.map(f => {
+        const c = [[0, 0], [0, 0], [0, 0]];
+        for (let s = 0; s < S; s++) { const x = c[res(s, f)]; x[0]++; x[1] += hit[s]; }
+        return { id: f.id, date: f.date, h: f.h, a: f.a, home: f.h === club, r: c.map(([n, h]) => ({ p: +(n / S).toFixed(3), z: n ? +(h / n).toFixed(3) : null })) };
+      });
+      // Final points → chance of the target.
+      const byPts = new Map();
+      for (let s = 0; s < S; s++) { const v = rec.pts[s * kT + ti]; const x = byPts.get(v) || [0, 0]; x[0]++; x[1] += hit[s]; byPts.set(v, x); }
+      const points = [...byPts.entries()].sort((a, b) => a[0] - b[0]).map(([pts, [n, h]]) => ({ pts, p: +(n / S).toFixed(3), z: +(h / n).toFixed(3), n }));
+      const target = (lvl, up) => points.find(x => x.n >= 30 && (up ? x.z >= lvl : x.z > 1 - lvl))?.pts ?? null;
+      // Rival matches: overall effect, and effect after the club's next result.
+      const others = [];
+      for (const f of fixtures) {
+        if (f.h === club || f.a === club) continue;
+        const k = slot.get(f.id);
+        const cu = [[0, 0], [0, 0], [0, 0]], cc = Array.from({ length: 3 }, () => [[0, 0], [0, 0], [0, 0]]);
+        for (let s = 0; s < S; s++) { const o = rec.out[s * kF + k]; cu[o][0]++; cu[o][1] += hit[s]; const x = cc[res(s, next)][o]; x[0]++; x[1] += hit[s]; }
+        let infl = 0;
+        const all = cu.map(([n, h]) => { const z = n ? h / n : base; infl += (n / S) * Math.abs(z - base); return n ? +z.toFixed(3) : null; });
+        const by = cc.map(row => row.map(([n, h]) => (n ? +(h / n).toFixed(3) : null)));
+        if (infl >= 0.008) others.push({ id: f.id, date: f.date, h: f.h, a: f.a, all, by, infl: +infl.toFixed(3) });
+      }
+      others.sort((a, b) => b.infl - a.infl);
+      const top = others.slice(0, 5);
+      let joint = null;
+      if (top.length >= 2) {
+        const k1 = slot.get(top[0].id), k2 = slot.get(top[1].id);
+        const c = Array.from({ length: 3 }, () => Array.from({ length: 3 }, () => Array.from({ length: 3 }, () => [0, 0])));
+        for (let s = 0; s < S; s++) { const x = c[res(s, next)][rec.out[s * kF + k1]][rec.out[s * kF + k2]]; x[0]++; x[1] += hit[s]; }
+        joint = c.map(a => a.map(b => b.map(([n, h]) => ({ n, z: n ? +(h / n).toFixed(3) : null }))));
+      }
+      goals.push({ key: g.key, p: +base.toFixed(4), path, points, now: curPts?.[club] ?? null, likely: target(0.5, true), safe: target(0.95, true), others: top, joint });
+    }
+    out[club] = { next: next.id, left: clubFx.length, goals };
+  });
+  return out;
 }
 
 // When should the model be retrained? Reasons, in order of importance.
