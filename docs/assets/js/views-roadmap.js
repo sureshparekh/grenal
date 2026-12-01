@@ -1,10 +1,9 @@
-// Roadmap section for the Grêmio and Internacional pages: two brackets of the matches that decide
-// the club's final position, drawn like a tournament bracket.
-//   1. Ideal scenario: the results that lift the club highest (a clear favourite, 75%+, still wins).
-//   2. What the model predicts: the most likely result of every match.
-// Each match feeds a dot with the club's table position after its own result plus that result; dots join
-// pairwise, each join adding all results under it, and the centre shows the final position.
-import { getLang, pct, fmtDate, ordinal, t } from './i18n.js';
+// Roadmap section for the Grêmio and Internacional pages: every remaining published match of the league,
+// in kick-off order, grouped by round. For each match, two results side by side:
+//   Ideal: the result that lifts the club highest (a clear favourite, 75%+, still wins).
+//   Model: the most likely result.
+// and after each one, where the club would stand in the table. The final positions close the timeline.
+import { getLang, pct, fmtDate, fmtTime, ordinal, t } from './i18n.js';
 import { GREMIO, INTER, LEAGUES } from './api.js';
 import { esc, crest, rawName } from './ui.js';
 
@@ -15,7 +14,7 @@ const o = n => (FEM.test(n) ? `a ${B(n)}` : `o ${B(n)}`);
 const ZONES = LEAGUES.find(l => l.id === 'bra.1').zones;
 const zoneOf = r => ZONES.find(([a, b]) => r >= a && r <= b)?.[2] || null;
 const FAV = 0.75; // a side this likely to win keeps the win even in the ideal scenario
-const MAX_LEAVES = 8;
+const OPEN_ROUNDS = 2; // rounds shown expanded; later rounds start collapsed
 
 // ---------- table arithmetic ----------
 function rankAfter(rows, results, club) {
@@ -42,121 +41,129 @@ function scoreFor(pr, k) {
 }
 
 // ---------- scenarios ----------
-function buildScenarios(S, club) {
-  const rows = S.bra?.standings?.groups?.[0]?.rows || [], fx = S.braRes?.fixtures || [], P = S.braRes?.preds || {};
-  const own = fx.filter(f => f.h === club || f.a === club);
-  const me = rows.find(r => r.id === club);
-  if (!me || !own.length) return null;
-  const res = (f, k) => { const [hg, ag] = scoreFor(P[f.id], k); return { f, k, hg, ag }; };
-  const modelK = new Map(fx.map(f => [f.id, argmax(probs(P[f.id]))]));
-  const finalRank = picks => rankAfter(rows, fx.map(f => res(f, picks.get(f.id))), club);
-
-  // Matches that can move the club: its own, and those of clubs within reach on points.
-  const reach = 3 * own.length;
-  const near = new Set(rows.filter(r => r.id !== club && Math.abs(r.pts - me.pts) <= reach).map(r => r.id));
-  const ownWin = new Map(modelK);
-  for (const f of own) ownWin.set(f.id, f.h === club ? 0 : 2);
-  const spread = f => {
-    let s = 0;
-    for (const base of [modelK, ownWin]) {
-      const rk = [0, 1, 2].map(k => finalRank(new Map(base).set(f.id, k)));
-      s = Math.max(s, Math.max(...rk) - Math.min(...rk));
+// A table that results are applied to one at a time, giving the club's position after each.
+function ranksAlong(rows, seq, club) {
+  const tb = new Map(rows.map(r => [r.id, { id: r.id, pts: r.pts, w: r.w, gd: r.gd, gf: r.gf, r0: r.rank }]));
+  const out = [];
+  for (const { f, hg, ag } of seq) {
+    const H = tb.get(f.h), A = tb.get(f.a);
+    if (H && A) {
+      H.gf += hg; A.gf += ag; H.gd += hg - ag; A.gd += ag - hg;
+      if (hg > ag) { H.pts += 3; H.w++; } else if (hg < ag) { A.pts += 3; A.w++; } else { H.pts++; A.pts++; }
     }
-    return s;
-  };
-  const ptsOf = id => rows.find(r => r.id === id)?.pts ?? 0;
-  const rivals = fx.filter(f => !own.includes(f) && (near.has(f.h) || near.has(f.a)))
-    .map(f => ({ f, s: spread(f), gap: Math.min(...[f.h, f.a].filter(id => near.has(id)).map(id => Math.abs(ptsOf(id) - me.pts))) }))
-    .filter(x => x.s > 0)
-    .sort((a, b) => b.s - a.s || a.gap - b.gap)
-    .slice(0, Math.max(0, MAX_LEAVES - own.length)).map(x => x.f);
-  const shown = [...own.slice(0, MAX_LEAVES), ...rivals].slice(0, MAX_LEAVES)
-    .sort((a, b) => Date.parse(a.date) - Date.parse(b.date) || (own.includes(b) - own.includes(a)));
-
-  // Ideal: start from the model, then pick for each shown match the result that leaves the club highest
-  // (ties go to the result that also keeps the club higher on its own, then to the likelier result).
-  // A clear favourite keeps its win.
-  const ownRes = picks => own.filter(f => shown.includes(f)).map(f => res(f, picks.get(f.id)));
-  const alone = (f, k) => rankAfter(rows, [...ownRes(ideal).filter(r => r.f !== f), res(f, k)], club);
-  const ideal = new Map(modelK), locked = new Set();
-  for (const f of shown) {
-    const p = probs(P[f.id]);
-    if (p[0] >= FAV) { ideal.set(f.id, 0); locked.add(f.id); } else if (p[2] >= FAV) { ideal.set(f.id, 2); locked.add(f.id); }
+    const order = [...tb.values()].sort((x, y) => y.pts - x.pts || y.w - x.w || y.gd - x.gd || y.gf - x.gf || x.r0 - y.r0);
+    out.push(order.findIndex(x => x.id === club) + 1);
   }
-  for (let pass = 0; pass < 3; pass++) {
-    for (const f of shown) {
-      if (locked.has(f.id)) continue;
+  return out;
+}
+
+function buildScenarios(S, club) {
+  const rows = S.bra?.standings?.groups?.[0]?.rows || [], P = S.braRes?.preds || {};
+  const me = rows.find(r => r.id === club);
+  const seq = (S.braRes?.fixtures || []).slice()
+    .sort((a, b) => Date.parse(a.date) - Date.parse(b.date) || ((b.h === club || b.a === club) - (a.h === club || a.a === club)) || String(a.id).localeCompare(String(b.id)));
+  if (!me || !seq.some(f => f.h === club || f.a === club)) return null;
+  const res = (f, k) => { const [hg, ag] = scoreFor(P[f.id], k); return { f, k, hg, ag }; };
+  const along = picks => ranksAlong(rows, seq.map(f => res(f, picks[f.id])), club);
+  const finalRank = picks => rankAfter(rows, seq.map(f => res(f, picks[f.id])), club);
+
+  const model = Object.fromEntries(seq.map(f => [f.id, argmax(probs(P[f.id]))]));
+  // Ideal: for each match, the result that leaves the club highest at the end; ties go to the result that
+  // keeps it higher right after that match, then to the likelier result. A clear favourite keeps its win.
+  const ideal = { ...model }, locked = new Set();
+  for (const f of seq) {
+    const p = probs(P[f.id]);
+    if (p[0] >= FAV) { ideal[f.id] = 0; locked.add(f.id); } else if (p[2] >= FAV) { ideal[f.id] = 2; locked.add(f.id); }
+  }
+  for (let pass = 0; pass < 2; pass++) {
+    seq.forEach((f, i) => {
+      if (locked.has(f.id)) return;
       const p = probs(P[f.id]);
       let best = null;
       for (const k of [0, 1, 2]) {
-        const rk = finalRank(new Map(ideal).set(f.id, k)), a1 = alone(f, k);
-        if (!best || rk < best.rk || (rk === best.rk && (a1 < best.a1 || (a1 === best.a1 && p[k] > p[best.k])))) best = { k, rk, a1 };
+        const pk = { ...ideal, [f.id]: k };
+        const fin = finalRank(pk), now = rankAfter(rows, seq.slice(0, i + 1).map(g => res(g, pk[g.id])), club);
+        if (!best || fin < best.fin || (fin === best.fin && (now < best.now || (now === best.now && p[k] > p[best.k])))) best = { k, fin, now };
       }
-      ideal.set(f.id, best.k);
-    }
+      ideal[f.id] = best.k;
+    });
   }
-  const scen = picks => ({
-    final: finalRank(picks),
-    // The club's own result(s) always count, so the positions build up towards the final one.
-    at: ids => rankAfter(rows, shown.filter(f => ids.includes(f.id) || own.includes(f)).map(f => res(f, picks.get(f.id))), club),
-    res: f => res(f, picks.get(f.id)),
-  });
-  return { me, shown, locked, ideal: scen(ideal), model: scen(modelK) };
+  // Rounds: a new round starts when a club would play twice.
+  const rounds = [];
+  let cur = null;
+  for (const f of seq) {
+    if (!cur || cur.teams.has(f.h) || cur.teams.has(f.a)) { cur = { fx: [], teams: new Set() }; rounds.push(cur); }
+    cur.fx.push(f); cur.teams.add(f.h); cur.teams.add(f.a);
+  }
+  const gp = rows.map(r => r.gp), sameGp = Math.min(...gp) === Math.max(...gp);
+  return {
+    me, seq, rounds, locked, firstRound: sameGp ? gp[0] + 1 : null,
+    ideal: { picks: ideal, ranks: along(ideal), res: f => res(f, ideal[f.id]) },
+    model: { picks: model, ranks: along(model), res: f => res(f, model[f.id]) },
+  };
 }
 
-// ---------- bracket rendering ----------
-const tree = leaves => {
-  if (leaves.length === 1) return { leaf: leaves[0], ids: [leaves[0].id] };
-  const m = Math.ceil(leaves.length / 2), a = tree(leaves.slice(0, m)), b = tree(leaves.slice(m));
-  return { kids: [a, b], ids: [...a.ids, ...b.ids] };
-};
-
+// ---------- rendering ----------
 function zoneLabel(rank) {
   if (rank === 1) return PT() ? 'Campeão' : 'Champions';
   const z = zoneOf(rank);
   return z ? t(z) : PT() ? 'Salvo' : 'Safe';
 }
 
-function posDot(rank, now) {
-  const z = zoneOf(rank), mv = rank < now ? ' up' : rank > now ? ' down' : '';
-  return `<span class="bk-pos${z ? ` z-${z}` : ''}${mv}" title="${esc(`${ordinal(rank)} · ${zoneLabel(rank)}`)}">${ordinal(rank)}</span>`;
+function posDot(rank, prev) {
+  const z = zoneOf(rank), mv = prev == null || rank === prev ? '' : rank < prev ? '<i class="mv up">▲</i>' : '<i class="mv down">▼</i>';
+  return `<span class="bk-pos${z ? ` z-${z}` : ''}" title="${esc(`${ordinal(rank)} · ${zoneLabel(rank)}`)}">${mv}${ordinal(rank)}</span>`;
 }
 
-function leafCard(S, f, r, club, tag) {
+function resultCell(r, rank, prev, fav) {
+  return `<div class="tl-r"><span class="tl-s${fav ? ' fav' : ''}"${fav ? ` title="${esc(PT() ? 'Favorito claro' : 'Clear favourite')}"` : ''}>${r.hg}-${r.ag}${fav ? ' ★' : ''}</span>${posDot(rank, prev)}</div>`;
+}
+
+function timeline(S, club, d) {
   const T = id => rawName(S.bra.teams, id);
-  const row = (id, g, win) => `<div class="bk-t${win ? ' w' : ''}${id === club ? ' me' : ''}">${crest(S.bra.teams, id, 'sm')}<span>${esc(T(id))}</span><b>${g}</b></div>`;
-  return `<div class="bk-m">
-      <div class="bk-d">${esc(fmtDate(f.date, { weekday: 'short', day: 'numeric', month: 'short' }))}${tag ? ` · <em>${esc(tag)}</em>` : ''}</div>
-      ${row(f.h, r.hg, r.hg > r.ag)}${row(f.a, r.ag, r.ag > r.hg)}
-    </div>`;
-}
-
-function nodeHtml(S, node, sc, ctx) {
-  if (node.leaf) {
-    const f = node.leaf;
-    return `<div class="bk-n leaf">${leafCard(S, f, sc.res(f), ctx.club, ctx.tag(f))}<i class="bk-l"></i>${posDot(sc.at(node.ids), ctx.now)}</div>`;
-  }
-  return `<div class="bk-n"><div class="bk-kids">${node.kids.map(k => nodeHtml(S, k, sc, ctx)).join('')}</div><i class="bk-l"></i>${posDot(sc.at(node.ids), ctx.now)}</div>`;
-}
-
-function bracket(S, club, d, sc, kind) {
-  const leaves = d.shown, half = Math.ceil(leaves.length / 2);
-  const ctx = { club, now: d.me.rank, tag: f => (kind === 'ideal' && d.locked.has(f.id) ? (PT() ? 'favorito' : 'favourite') : '') };
-  const L = tree(leaves.slice(0, half)), R = leaves.length > 1 ? tree(leaves.slice(half)) : null;
-  const z = zoneOf(sc.final);
-  const aria = kind === 'ideal' ? (PT() ? 'Chave do cenário ideal' : 'Ideal scenario bracket') : (PT() ? 'Chave da previsão do modelo' : 'Model forecast bracket');
-  return `<div class="bk-wrap"><div class="bk" role="img" aria-label="${esc(aria)}">
-      <div class="bk-side l">${nodeHtml(S, L, sc, ctx)}</div>
-      <i class="bk-to"></i>
-      <div class="bk-final${z ? ` z-${z}` : ''}">
-        <span class="bk-ft">${PT() ? 'Posição final' : 'Final position'}</span>
+  const idx = new Map(d.seq.map((f, i) => [f.id, i]));
+  const rank = (sc, i) => (i < 0 ? d.me.rank : sc.ranks[i]);
+  const team = (id, win) => `<span class="tl-tm${win ? ' w' : ''}${id === club ? ' me' : ''}">${crest(S.bra.teams, id, 'sm')}<span>${esc(T(id))}</span></span>`;
+  const row = f => {
+    const i = idx.get(f.id), ri = d.ideal.res(f), rm = d.model.res(f), mine = f.h === club || f.a === club;
+    // Winner in bold when both scenarios agree on the result.
+    const same = ri.k === rm.k;
+    return `<div class="tl-row${mine ? ' mine' : ''}">
+        <div class="tl-m"><span class="tl-time">${esc(fmtTime(f.date))}</span>${team(f.h, same && rm.k === 0)}<span class="tl-v">${PT() ? 'x' : 'v'}</span>${team(f.a, same && rm.k === 2)}</div>
+        ${resultCell(ri, rank(d.ideal, i), rank(d.ideal, i - 1), d.locked.has(f.id))}
+        ${resultCell(rm, rank(d.model, i), rank(d.model, i - 1), false)}
+      </div>`;
+  };
+  const rounds = d.rounds.map((r, n) => {
+    const last = idx.get(r.fx[r.fx.length - 1].id), first = idx.get(r.fx[0].id);
+    const own = r.fx.find(f => f.h === club || f.a === club);
+    const label = d.firstRound ? `${PT() ? 'Rodada' : 'Round'} ${d.firstRound + n}` : `${PT() ? 'Rodada' : 'Round'} ${n + 1}`;
+    const days = [...new Set(r.fx.map(f => fmtDate(f.date, { weekday: 'short', day: 'numeric', month: 'short' })))];
+    return `<details class="tl-round"${n < OPEN_ROUNDS ? ' open' : ''}>
+        <summary class="tl-sum">
+          <div class="tl-m"><b>${esc(label)}</b><span class="tl-days">${esc(days.length > 2 ? `${days[0]} - ${days[days.length - 1]}` : days.join(', '))}</span>${own ? `<span class="tl-own">${crest(S.bra.teams, own.h, 'sm')}${crest(S.bra.teams, own.a, 'sm')}</span>` : ''}</div>
+          <div class="tl-r"><span class="tl-after">${PT() ? 'após a rodada' : 'after round'}</span>${posDot(rank(d.ideal, last), rank(d.ideal, first - 1))}</div>
+          <div class="tl-r"><span class="tl-after">${PT() ? 'após a rodada' : 'after round'}</span>${posDot(rank(d.model, last), rank(d.model, first - 1))}</div>
+        </summary>
+        ${r.fx.map(row).join('')}
+      </details>`;
+  }).join('');
+  const endBox = (sc, kind) => {
+    const fin = sc.ranks[sc.ranks.length - 1], z = zoneOf(fin);
+    return `<div class="bk-final${z ? ` z-${z}` : ''}">
+        <span class="bk-ft">${kind}</span>
         ${crest(S.bra.teams, club, 'md')}
-        <b>${ordinal(sc.final)}</b>
-        <span class="bk-fz">${esc(zoneLabel(sc.final))}</span>
+        <b>${ordinal(fin)}</b>
+        <span class="bk-fz">${esc(zoneLabel(fin))}</span>
         <span class="bk-fn">${PT() ? `hoje ${ordinal(d.me.rank)}` : `now ${ordinal(d.me.rank)}`}</span>
-      </div>
-      ${R ? `<i class="bk-to"></i><div class="bk-side r">${nodeHtml(S, R, sc, ctx)}</div>` : ''}
-    </div></div>`;
+      </div>`;
+  };
+  return `<div class="tl">
+      <div class="tl-head"><span>${PT() ? 'Jogo' : 'Match'}</span><span>${PT() ? 'Ideal' : 'Ideal'}</span><span>${PT() ? 'Modelo' : 'Model'}</span></div>
+      <div class="tl-row tl-start"><div class="tl-m"><b>${PT() ? 'Hoje' : 'Now'}</b></div><div class="tl-r">${posDot(d.me.rank)}</div><div class="tl-r">${posDot(d.me.rank)}</div></div>
+      ${rounds}
+      <div class="tl-end">${endBox(d.ideal, PT() ? 'Final ideal' : 'Ideal finish')}${endBox(d.model, PT() ? 'Final pelo modelo' : 'Model finish')}</div>
+    </div>`;
 }
 
 // The roadmap section for one club's page.
@@ -164,20 +171,19 @@ export function roadmapSection(S, club) {
   const d = buildScenarios(S, club);
   if (!d) return '';
   const C = rawName(S.bra.teams, club);
+  const fi = d.ideal.ranks[d.ideal.ranks.length - 1], fm = d.model.ranks[d.model.ranks.length - 1];
   const word = r => `${ordinal(r)} (${zoneLabel(r).toLowerCase()})`;
   return `<section class="card glass analysis fade-in">
       <div class="card-head"><div><p class="kicker">${PT() ? 'Caminho até o fim do campeonato' : 'Road to the end of the season'}</p>
         <h2>${PT() ? `Onde ${o(C)} pode terminar` : `Where ${esc(C)} can finish`}</h2>
-        <p>${PT() ? `Cada círculo mostra a posição ${FEM.test(C) ? 'da' : 'do'} ${esc(C)} na tabela com o seu próprio resultado e os resultados ligados a ele. O quadro do meio mostra a posição final.` : `Each circle shows where ${esc(C)} would sit in the table after their own result and the results joined to it. The centre box is the final position.`}</p></div></div>
-      <h3 class="an-h">${PT() ? 'Cenário ideal' : 'Ideal scenario'}</h3>
-      <p class="muted">${PT() ? `Os resultados que levam ${o(C)} mais alto. Jogos com um favorito claro ficam com o favorito.` : `The results that lift ${B(C)} highest. Matches with a clear favourite go to the favourite.`}</p>
-      ${bracket(S, club, d, d.ideal, 'ideal')}
-      <h3 class="an-h">${PT() ? 'O que o modelo prevê' : 'What the model predicts'}</h3>
-      <p class="muted">${PT() ? 'O resultado mais provável de cada jogo, segundo o modelo.' : 'The most likely result of every match, according to the model.'}</p>
-      ${bracket(S, club, d, d.model, 'model')}
+        <p>${PT()
+          ? `Todos os jogos que faltam, na ordem. Depois de cada um, a posição ${FEM.test(C) ? 'da' : 'do'} ${esc(C)} na tabela: no cenário ideal (os resultados que mais ${FEM.test(C) ? 'a' : 'o'} ajudam) e na previsão do modelo (o resultado mais provável).`
+          : `Every remaining match, in order. After each one, where ${esc(C)} would stand in the table: in the ideal scenario (the results that help them most) and on the model's prediction (the most likely result).`}</p></div></div>
+      ${timeline(S, club, d)}
+      <p class="muted">${PT() ? '★ favorito claro: mantém a vitória também no cenário ideal.' : '★ clear favourite: keeps the win in the ideal scenario too.'}</p>
       <p class="road-out">${PT()
-        ? `No cenário ideal, ${o(C)} termina em ${word(d.ideal.final)}. Pela previsão do modelo, termina em ${word(d.model.final)}.`
-        : `In the ideal scenario ${B(C)} finish ${word(d.ideal.final)}. On the model's forecast they finish ${word(d.model.final)}.`}</p>
+        ? `No cenário ideal, ${o(C)} termina em ${word(fi)}. Pela previsão do modelo, termina em ${word(fm)}.`
+        : `In the ideal scenario ${B(C)} finish ${word(fi)}. On the model's prediction they finish ${word(fm)}.`}</p>
     </section>`;
 }
 
