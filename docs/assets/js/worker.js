@@ -182,6 +182,7 @@ export async function run(p) {
         res.sim.conditional[id] = { matchId: c.matchId, h: c.h, a: c.a };
         for (const r of ['W', 'D', 'L']) res.sim.conditional[id][r] = { n: c[r].n, zones: zoneProbs(c[r].pos, p.zones) };
       }
+      res.fixtures = sorted.map(f => ({ id: f.id, date: f.date, h: f.h, a: f.a }));
       res.remaining = Object.fromEntries(table.map(r => [r.id, fixtures.filter(f => f.h === r.id || f.a === r.id).length]));
     }
     // Season trend: weekly points computed at training time, plus today's point.

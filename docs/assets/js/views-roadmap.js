@@ -1,178 +1,194 @@
-// Roadmap section for the Grêmio and Internacional pages. For every target still open
-// (stay up, Sul-Americana, Libertadores, title), two grids of the deciding matches:
-//   1. the ideal scenario: the result the club needs in each match, and where that leads
-//   2. what the model predicts: the most likely result of the same matches, and where that leads
-// Built from the season simulation's recorded results (worker.js → scenarios()).
-import { getLang, pct, fmtDate } from './i18n.js';
-import { GREMIO, INTER } from './api.js';
+// Roadmap section for the Grêmio and Internacional pages: two brackets of the matches that decide
+// the club's final position, drawn like a tournament bracket.
+//   1. Ideal scenario: the results that lift the club highest (a clear favourite, 75%+, still wins).
+//   2. What the model predicts: the most likely result of every match.
+// Each match feeds a dot with the club's table position after its own result plus that result; dots join
+// pairwise, each join adding all results under it, and the centre shows the final position.
+import { getLang, pct, fmtDate, ordinal, t } from './i18n.js';
+import { GREMIO, INTER, LEAGUES } from './api.js';
 import { esc, crest, rawName } from './ui.js';
 
 const PT = () => getLang() === 'pt';
 const B = s => `<b>${esc(s)}</b>`;
 const FEM = /Chapecoense|Ponte Preta|Portuguesa/i;
-const O = n => (FEM.test(n) ? `A ${B(n)}` : `O ${B(n)}`);
 const o = n => (FEM.test(n) ? `a ${B(n)}` : `o ${B(n)}`);
-const day = iso => fmtDate(iso, { weekday: 'long', day: 'numeric', month: 'long' });
+const ZONES = LEAGUES.find(l => l.id === 'bra.1').zones;
+const zoneOf = r => ZONES.find(([a, b]) => r >= a && r <= b)?.[2] || null;
+const FAV = 0.75; // a side this likely to win keeps the win even in the ideal scenario
+const MAX_LEAVES = 8;
 
-const GOAL = {
-  stay: { en: 'stay up', pt: 'escapar do rebaixamento', titleEn: 'Staying up', titlePt: 'Fugir do rebaixamento', doneEn: 'safe', donePt: 'salvo', failEn: 'relegated', failPt: 'rebaixado' },
-  top12: { en: 'reach the Sul-Americana (top 12)', pt: 'chegar à Sul-Americana (top 12)', titleEn: 'Sul-Americana place', titlePt: 'Vaga na Sul-Americana', doneEn: 'qualified', donePt: 'classificado', failEn: 'misses out', failPt: 'fica fora' },
-  top6: { en: 'reach the Libertadores (top 6)', pt: 'chegar à Libertadores (top 6)', titleEn: 'Libertadores place', titlePt: 'Vaga na Libertadores', doneEn: 'qualified', donePt: 'classificado', failEn: 'misses out', failPt: 'fica fora' },
-  title: { en: 'win the title', pt: 'ser campeão', titleEn: 'The title', titlePt: 'O título', doneEn: 'champions', donePt: 'campeão', failEn: 'not champions', failPt: 'não é campeão' },
-};
-const chance = z => (z == null ? '–' : z >= 0.995 ? '100%' : z <= 0.005 ? '0%' : pct(z));
-
-// A set of results of one match, in words: 0 home win, 1 draw, 2 away win.
-// Portuguese uses the subjunctive after "Ajuda se…" (sub = true) and the indicative in combinations.
-function eventText(f, set, T, sub = false) {
-  const H = T(f.h), A = T(f.a), k = [...set].sort().join('');
-  const v = sub ? { win: 'vencer', draw: 'empatarem' } : { win: 'vence', draw: 'empatam' };
-  return ({
-    0: PT() ? `${o(H)} ${v.win} ${o(A)}` : `${B(H)} beat ${B(A)}`,
-    2: PT() ? `${o(A)} ${v.win} fora` : `${B(A)} win away`,
-    1: PT() ? `${o(H)} e ${o(A)} ${v.draw}` : `${B(H)} and ${B(A)} draw`,
-    '01': PT() ? `${o(A)} não ${v.win}` : `${B(A)} don't win`,
-    '12': PT() ? `${o(H)} não ${v.win}` : `${B(H)} don't win`,
-    '02': PT() ? (sub ? 'não houver empate' : 'não há empate') : 'no draw',
-  })[k] || (PT() ? 'qualquer resultado' : 'any result');
+// ---------- table arithmetic ----------
+function rankAfter(rows, results, club) {
+  const tb = new Map(rows.map(r => [r.id, { id: r.id, pts: r.pts, w: r.w, gd: r.gd, gf: r.gf, r0: r.rank }]));
+  for (const { f, hg, ag } of results) {
+    const H = tb.get(f.h), A = tb.get(f.a);
+    if (!H || !A) continue;
+    H.gf += hg; A.gf += ag; H.gd += hg - ag; A.gd += ag - hg;
+    if (hg > ag) { H.pts += 3; H.w++; } else if (hg < ag) { A.pts += 3; A.w++; } else { H.pts++; A.pts++; }
+  }
+  // Brasileirão order: points, wins, goal difference, goals scored.
+  const order = [...tb.values()].sort((x, y) => y.pts - x.pts || y.w - x.w || y.gd - x.gd || y.gf - x.gf || x.r0 - y.r0);
+  return order.findIndex(x => x.id === club) + 1;
+}
+const probs = pr => (pr ? [pr.pH, pr.pD, pr.pA] : [1 / 3, 1 / 3, 1 / 3]);
+const argmax = v => v.indexOf(Math.max(...v));
+// Most likely scoreline for a result (0 home win, 1 draw, 2 away win) from the model's score grid.
+function scoreFor(pr, k) {
+  let best = null;
+  (pr?.grid || []).forEach((row, h) => row.forEach((p, a) => {
+    if ((k === 0 && h > a) || (k === 1 && h === a) || (k === 2 && h < a)) if (!best || p > best.p) best = { p, h, a };
+  }));
+  return best ? [best.h, best.a] : [[1, 0], [1, 1], [0, 1]][k];
 }
 
-// One grid: numbered match nodes joined by arrows, ending in the outcome node.
-// steps: [{ f, hl, label, note, cls }], end: { word, cls, sub }
-function pathGrid(S, steps, end, aria) {
-  const T = id => rawName(S.bra.teams, id);
-  return `<div class="qpath" role="img" aria-label="${esc(aria)}">
-    ${steps.map((st, i) => `<div class="qstep">
-        <div class="qnode ${st.cls || ''}">
-          <span class="qnum">${i + 1}</span>
-          <div class="qdate">${esc(fmtDate(st.f.date, { weekday: 'short', day: 'numeric', month: 'short' }))}</div>
-          <div class="qteams">${crest(S.bra.teams, st.f.h, 'sm')}<span>${esc(T(st.f.h))} ${PT() ? 'x' : 'v'} ${esc(T(st.f.a))}</span>${crest(S.bra.teams, st.f.a, 'sm')}</div>
-          <div class="qneed">${st.hl ? crest(S.bra.teams, st.hl, 'sm') : '<span class="qdraw">=</span>'}<b>${esc(st.label)}</b></div>
-          ${st.note ? `<div class="qbranch ${st.noteCls || ''}">${esc(st.note)}</div>` : ''}
-        </div>
-        <span class="qarrow" aria-hidden="true">→</span>
-      </div>`).join('')}
-    <div class="qend ${end.cls}">
-      <span class="qend-t">${esc(PT() ? 'Final' : 'Ends')}</span>
-      <b>${esc(end.word)}</b>
-      ${end.sub ? `<span class="qend-p">${esc(end.sub)}</span>` : ''}
-    </div>
-  </div>`;
-}
+// ---------- scenarios ----------
+function buildScenarios(S, club) {
+  const rows = S.bra?.standings?.groups?.[0]?.rows || [], fx = S.braRes?.fixtures || [], P = S.braRes?.preds || {};
+  const own = fx.filter(f => f.h === club || f.a === club);
+  const me = rows.find(r => r.id === club);
+  if (!me || !own.length) return null;
+  const res = (f, k) => { const [hg, ag] = scoreFor(P[f.id], k); return { f, k, hg, ag }; };
+  const modelK = new Map(fx.map(f => [f.id, argmax(probs(P[f.id]))]));
+  const finalRank = picks => rankAfter(rows, fx.map(f => res(f, picks.get(f.id))), club);
 
-function goalSection(S, club, g) {
-  const T = id => rawName(S.bra.teams, id), C = T(club), G = GOAL[g.key], P = S.braRes.preds || {};
-  const done = PT() ? G.donePt : G.doneEn, fail = PT() ? G.failPt : G.failEn, aim = PT() ? G.pt : G.en;
-  const own = g.path, single = own.length === 1;
-  // Outcome in words: decided either way, or still hanging on other results.
-  const open = PT() ? 'depende de outros jogos' : 'depends on other results';
-  const word = z => (z == null ? open : z >= 0.9 ? done : z <= 0.1 ? fail : open);
-  const cls = z => (z == null ? 'mid' : z >= 0.9 ? 'good' : z <= 0.1 ? 'bad' : 'mid');
-  const resLabel = (f, k) => (k === 1 ? (PT() ? 'Empate' : 'Draw') : PT() ? `Vitória ${FEM.test(T(k === 0 ? f.h : f.a)) ? 'da' : 'do'} ${T(k === 0 ? f.h : f.a)}` : `${T(k === 0 ? f.h : f.a)} win`);
-  const argmax = id => { const pr = P[id]; if (!pr) return 0; const v = [pr.pH, pr.pD, pr.pA]; return v.indexOf(Math.max(...v)); };
-
-  // Rival matches whose result really changes the picture, and the results that help.
-  const rivals = g.others.slice(0, single ? 3 : 4).map(f => {
-    const v = (single ? f.by[0] : f.all).map(x => (x == null ? -1 : x)), best = Math.max(...v);
-    const set = [0, 1, 2].filter(k => v[k] >= best - 0.05);
-    return { f, v, set, spread: best - Math.min(...v.filter(x => x >= 0)) };
-  }).filter(x => x.spread >= 0.05 && x.set.length < 3).slice(0, 2);
-
-  // Chance of the target given the club's result(s) and results of the two rival matches (joint table).
-  const jointZ = (rs, s1, s2) => {
-    if (!single || !g.joint || rivals.length < 2 || g.others.length < 2) return null;
-    const [x1, x2] = rivals;
-    let swap;
-    if (x1.f.id === g.others[0].id && x2.f.id === g.others[1].id) swap = false;
-    else if (x1.f.id === g.others[1].id && x2.f.id === g.others[0].id) swap = true;
-    else return null;
-    let n = 0, h = 0;
-    for (const r of rs) for (const a of s1) for (const b of s2) { const c = swap ? g.joint[r][b][a] : g.joint[r][a][b]; n += c.n; h += (c.z || 0) * c.n; }
-    return n >= 30 ? h / n : null;
+  // Matches that can move the club: its own, and those of clubs within reach on points.
+  const reach = 3 * own.length;
+  const near = new Set(rows.filter(r => r.id !== club && Math.abs(r.pts - me.pts) <= reach).map(r => r.id));
+  const ownWin = new Map(modelK);
+  for (const f of own) ownWin.set(f.id, f.h === club ? 0 : 2);
+  const spread = f => {
+    let s = 0;
+    for (const base of [modelK, ownWin]) {
+      const rk = [0, 1, 2].map(k => finalRank(new Map(base).set(f.id, k)));
+      s = Math.max(s, Math.max(...rk) - Math.min(...rk));
+    }
+    return s;
   };
-  const otherwise = PT() ? 'Se não' : 'If not';
+  const ptsOf = id => rows.find(r => r.id === id)?.pts ?? 0;
+  const rivals = fx.filter(f => !own.includes(f) && (near.has(f.h) || near.has(f.a)))
+    .map(f => ({ f, s: spread(f), gap: Math.min(...[f.h, f.a].filter(id => near.has(id)).map(id => Math.abs(ptsOf(id) - me.pts))) }))
+    .filter(x => x.s > 0)
+    .sort((a, b) => b.s - a.s || a.gap - b.gap)
+    .slice(0, Math.max(0, MAX_LEAVES - own.length)).map(x => x.f);
+  const shown = [...own.slice(0, MAX_LEAVES), ...rivals].slice(0, MAX_LEAVES)
+    .sort((a, b) => Date.parse(a.date) - Date.parse(b.date) || (own.includes(b) - own.includes(a)));
 
-  // ---------- ideal path ----------
-  const ideal = [];
-  for (const pth of own) {
-    const [, d, l] = pth.r;
-    const elseZ = (d.p + l.p) ? ((d.z || 0) * d.p + (l.z || 0) * l.p) / (d.p + l.p) : null;
-    ideal.push({ f: pth, hl: club, label: PT() ? `${FEM.test(C) ? "A" : "O"} ${C} vence` : `${C} win`,
-      note: `${otherwise}: ${word(elseZ)}`, noteCls: cls(elseZ) });
+  // Ideal: start from the model, then pick for each shown match the result that leaves the club highest
+  // (ties go to the result that also keeps the club higher on its own, then to the likelier result).
+  // A clear favourite keeps its win.
+  const ownRes = picks => own.filter(f => shown.includes(f)).map(f => res(f, picks.get(f.id)));
+  const alone = (f, k) => rankAfter(rows, [...ownRes(ideal).filter(r => r.f !== f), res(f, k)], club);
+  const ideal = new Map(modelK), locked = new Set();
+  for (const f of shown) {
+    const p = probs(P[f.id]);
+    if (p[0] >= FAV) { ideal.set(f.id, 0); locked.add(f.id); } else if (p[2] >= FAV) { ideal.set(f.id, 2); locked.add(f.id); }
   }
-  for (const x of rivals) {
-    const badSet = [0, 1, 2].filter(k => !x.set.includes(k));
-    const pr = P[x.f.id], probs = pr ? [pr.pH, pr.pD, pr.pA] : [1 / 3, 1 / 3, 1 / 3];
-    const pBad = badSet.reduce((t, k) => t + probs[k], 0);
-    const zBad = pBad ? badSet.reduce((t, k) => t + (x.v[k] < 0 ? 0 : x.v[k]) * probs[k], 0) / pBad : null;
-    const hl = x.set.length === 1 ? (x.set[0] === 0 ? x.f.h : x.set[0] === 2 ? x.f.a : null) : !x.set.includes(2) ? x.f.h : !x.set.includes(0) ? x.f.a : null;
-    ideal.push({ f: x.f, hl, label: eventText(x.f, x.set, T).replace(/<[^>]+>/g, '').replace(/^./, c => c.toUpperCase()),
-      note: `${otherwise}: ${word(zBad)}`, noteCls: cls(zBad) });
+  for (let pass = 0; pass < 3; pass++) {
+    for (const f of shown) {
+      if (locked.has(f.id)) continue;
+      const p = probs(P[f.id]);
+      let best = null;
+      for (const k of [0, 1, 2]) {
+        const rk = finalRank(new Map(ideal).set(f.id, k)), a1 = alone(f, k);
+        if (!best || rk < best.rk || (rk === best.rk && (a1 < best.a1 || (a1 === best.a1 && p[k] > p[best.k])))) best = { k, rk, a1 };
+      }
+      ideal.set(f.id, best.k);
+    }
   }
-  let idealZ = jointZ([0], rivals[0]?.set || [], rivals[1]?.set || []);
-  if (idealZ == null) idealZ = single ? (rivals.length === 1 ? Math.max(...rivals[0].v) : own[0].r[0].z) : own[own.length - 1].r[0].z;
-
-  // ---------- model's predicted path ----------
-  const model = [];
-  const ownKs = own.map(pth => argmax(pth.id));
-  own.forEach((pth, i) => {
-    const k = ownKs[i], ok = k === (pth.home ? 0 : 2);
-    model.push({ f: pth, hl: k === 1 ? null : k === 0 ? pth.h : pth.a, label: resLabel(pth, k), cls: ok ? 'ok' : 'miss',
-      note: ok ? (PT() ? '✓ Como precisa' : '✓ As needed') : (PT() ? `✗ Não é o que ${FEM.test(C) ? 'a' : 'o'} ${C} precisa` : `✗ Not what ${C} need`), noteCls: ok ? 'good' : 'bad' });
+  const scen = picks => ({
+    final: finalRank(picks),
+    // The club's own result(s) always count, so the positions build up towards the final one.
+    at: ids => rankAfter(rows, shown.filter(f => ids.includes(f.id) || own.includes(f)).map(f => res(f, picks.get(f.id))), club),
+    res: f => res(f, picks.get(f.id)),
   });
-  const rivKs = rivals.map(x => argmax(x.f.id));
-  rivals.forEach((x, i) => {
-    const k = rivKs[i], ok = x.set.includes(k);
-    model.push({ f: x.f, hl: k === 1 ? null : k === 0 ? x.f.h : x.f.a, label: resLabel(x.f, k), cls: ok ? 'ok' : 'miss',
-      note: ok ? (PT() ? '✓ Ajuda' : '✓ Helps') : (PT() ? '✗ Atrapalha' : '✗ Hurts'), noteCls: ok ? 'good' : 'bad' });
-  });
-  let modelZ = null;
-  if (single) {
-    const ownR = own[0].home ? ownKs[0] : 2 - ownKs[0];
-    modelZ = jointZ([ownR], [rivKs[0]], [rivKs[1]]);
-    if (modelZ == null) modelZ = rivals.length ? (rivals[0].f.by?.[ownR]?.[rivKs[0]] ?? own[0].r[ownR].z) : own[0].r[ownR].z;
-  } else {
-    modelZ = g.p;
-  }
+  return { me, shown, locked, ideal: scen(ideal), model: scen(modelK) };
+}
 
-  // ---------- text ----------
-  const story = [];
-  if (single) {
-    const [, d, l] = own[0].r;
-    if (d.z <= 0.005 && l.z <= 0.005) story.push(PT() ? `${O(C)} chega à última rodada precisando vencer: só os três pontos mantêm viva a chance de ${aim}.` : `${B(C)} go into the final round needing a win: only three points keep their hopes to ${aim} alive.`);
-    if (rivals.length) story.push(PT() ? `Mesmo vencendo, ${o(C)} depende de outros resultados, porque os rivais diretos ainda podem passar na pontuação ou nos critérios de desempate.` : `Even with a win, ${B(C)} depend on other results, because direct rivals can still pass them on points or on the tie-breakers.`);
-  } else {
-    story.push(PT() ? `${O(C)} tem ${own.length} jogos pela frente.` : `${B(C)} have ${own.length} games left.`);
-    if (g.likely != null) story.push(PT() ? `Hoje com ${g.now} pontos, ${o(C)} deve precisar chegar a ${g.likely} pontos.` : `On ${g.now} points now, ${B(C)} should need to reach ${g.likely} points.`);
-  }
-  const verdict = modelZ != null && modelZ >= 0.9
-    ? (PT() ? `Se tudo sair como o modelo prevê, ${o(C)} termina ${done}.` : `If everything goes the way the model expects, ${B(C)} finish ${done}.`)
-    : modelZ != null && modelZ <= 0.1
-      ? (PT() ? `Se tudo sair como o modelo prevê, ${o(C)} termina ${fail}.` : `If everything goes the way the model expects, ${B(C)} ${g.key === 'stay' ? 'are relegated' : fail}.`)
-      : (PT() ? `Se tudo sair como o modelo prevê, o destino ${FEM.test(C) ? 'da' : 'do'} ${B(C)} ainda depende de outros jogos.` : `If everything goes the way the model expects, ${B(C)}'s fate still depends on the other results.`);
+// ---------- bracket rendering ----------
+const tree = leaves => {
+  if (leaves.length === 1) return { leaf: leaves[0], ids: [leaves[0].id] };
+  const m = Math.ceil(leaves.length / 2), a = tree(leaves.slice(0, m)), b = tree(leaves.slice(m));
+  return { kids: [a, b], ids: [...a.ids, ...b.ids] };
+};
 
-  return `<section class="card glass analysis fade-in">
-      <div class="card-head"><div><p class="kicker">${esc(PT() ? G.titlePt : G.titleEn)}</p><h2>${PT() ? `O que precisa acontecer para ${o(C)} ${aim}` : `What has to happen for ${esc(C)} to ${aim}`}</h2></div></div>
-      ${story.map(t => `<p>${t}</p>`).join('')}
-      <h3 class="an-h">${PT() ? 'Cenário ideal' : 'Ideal scenario'}</h3>
-      ${pathGrid(S, ideal, { word: word(idealZ), cls: cls(idealZ), sub: PT() ? 'se tudo isso acontecer' : 'if all of this happens' }, PT() ? 'Cenário ideal' : 'Ideal scenario')}
-      <h3 class="an-h">${PT() ? 'O que o modelo prevê' : 'What the model predicts'}</h3>
-      ${pathGrid(S, model, { word: word(modelZ), cls: cls(modelZ), sub: PT() ? 'previsão do modelo' : "model's forecast" }, PT() ? 'Previsão do modelo' : 'Model forecast')}
-      <p class="road-out">${verdict}</p>
-      <p class="muted">${PT() ? `Tudo se decide até ${day(own[own.length - 1].date)}.` : `It will all be decided by ${day(own[own.length - 1].date)}.`}</p>
-    </section>`;
+function zoneLabel(rank) {
+  if (rank === 1) return PT() ? 'Campeão' : 'Champions';
+  const z = zoneOf(rank);
+  return z ? t(z) : PT() ? 'Salvo' : 'Safe';
+}
+
+function posDot(rank, now) {
+  const z = zoneOf(rank), mv = rank < now ? ' up' : rank > now ? ' down' : '';
+  return `<span class="bk-pos${z ? ` z-${z}` : ''}${mv}" title="${esc(`${ordinal(rank)} · ${zoneLabel(rank)}`)}">${ordinal(rank)}</span>`;
+}
+
+function leafCard(S, f, r, club, tag) {
+  const T = id => rawName(S.bra.teams, id);
+  const row = (id, g, win) => `<div class="bk-t${win ? ' w' : ''}${id === club ? ' me' : ''}">${crest(S.bra.teams, id, 'sm')}<span>${esc(T(id))}</span><b>${g}</b></div>`;
+  return `<div class="bk-m">
+      <div class="bk-d">${esc(fmtDate(f.date, { weekday: 'short', day: 'numeric', month: 'short' }))}${tag ? ` · <em>${esc(tag)}</em>` : ''}</div>
+      ${row(f.h, r.hg, r.hg > r.ag)}${row(f.a, r.ag, r.ag > r.hg)}
+    </div>`;
+}
+
+function nodeHtml(S, node, sc, ctx) {
+  if (node.leaf) {
+    const f = node.leaf;
+    return `<div class="bk-n leaf">${leafCard(S, f, sc.res(f), ctx.club, ctx.tag(f))}<i class="bk-l"></i>${posDot(sc.at(node.ids), ctx.now)}</div>`;
+  }
+  return `<div class="bk-n"><div class="bk-kids">${node.kids.map(k => nodeHtml(S, k, sc, ctx)).join('')}</div><i class="bk-l"></i>${posDot(sc.at(node.ids), ctx.now)}</div>`;
+}
+
+function bracket(S, club, d, sc, kind) {
+  const leaves = d.shown, half = Math.ceil(leaves.length / 2);
+  const ctx = { club, now: d.me.rank, tag: f => (kind === 'ideal' && d.locked.has(f.id) ? (PT() ? 'favorito' : 'favourite') : '') };
+  const L = tree(leaves.slice(0, half)), R = leaves.length > 1 ? tree(leaves.slice(half)) : null;
+  const z = zoneOf(sc.final);
+  const aria = kind === 'ideal' ? (PT() ? 'Chave do cenário ideal' : 'Ideal scenario bracket') : (PT() ? 'Chave da previsão do modelo' : 'Model forecast bracket');
+  return `<div class="bk-wrap"><div class="bk" role="img" aria-label="${esc(aria)}">
+      <div class="bk-side l">${nodeHtml(S, L, sc, ctx)}</div>
+      <i class="bk-to"></i>
+      <div class="bk-final${z ? ` z-${z}` : ''}">
+        <span class="bk-ft">${PT() ? 'Posição final' : 'Final position'}</span>
+        ${crest(S.bra.teams, club, 'md')}
+        <b>${ordinal(sc.final)}</b>
+        <span class="bk-fz">${esc(zoneLabel(sc.final))}</span>
+        <span class="bk-fn">${PT() ? `hoje ${ordinal(d.me.rank)}` : `now ${ordinal(d.me.rank)}`}</span>
+      </div>
+      ${R ? `<i class="bk-to"></i><div class="bk-side r">${nodeHtml(S, R, sc, ctx)}</div>` : ''}
+    </div></div>`;
 }
 
 // The roadmap section for one club's page.
 export function roadmapSection(S, club) {
-  const sc = S.braRes?.scenarios?.[club];
-  if (!sc || !sc.goals.length) return '';
+  const d = buildScenarios(S, club);
+  if (!d) return '';
   const C = rawName(S.bra.teams, club);
-  return `<div class="rm-head"><h2>${PT() ? `Caminho ${FEM.test(C) ? 'da' : 'do'} ${esc(C)}` : `${esc(C)}'s roadmap`}</h2><p class="sub">${PT() ? 'O cenário ideal e o que o modelo prevê, jogo a jogo.' : 'The ideal scenario and what the model predicts, match by match.'}</p></div>`
-    + sc.goals.map(g => goalSection(S, club, g)).join('');
+  const word = r => `${ordinal(r)} (${zoneLabel(r).toLowerCase()})`;
+  return `<section class="card glass analysis fade-in">
+      <div class="card-head"><div><p class="kicker">${PT() ? 'Caminho até o fim do campeonato' : 'Road to the end of the season'}</p>
+        <h2>${PT() ? `Onde ${o(C)} pode terminar` : `Where ${esc(C)} can finish`}</h2>
+        <p>${PT() ? `Cada círculo mostra a posição ${FEM.test(C) ? 'da' : 'do'} ${esc(C)} na tabela com o seu próprio resultado e os resultados ligados a ele. O quadro do meio mostra a posição final.` : `Each circle shows where ${esc(C)} would sit in the table after their own result and the results joined to it. The centre box is the final position.`}</p></div></div>
+      <h3 class="an-h">${PT() ? 'Cenário ideal' : 'Ideal scenario'}</h3>
+      <p class="muted">${PT() ? `Os resultados que levam ${o(C)} mais alto. Jogos com um favorito claro ficam com o favorito.` : `The results that lift ${B(C)} highest. Matches with a clear favourite go to the favourite.`}</p>
+      ${bracket(S, club, d, d.ideal, 'ideal')}
+      <h3 class="an-h">${PT() ? 'O que o modelo prevê' : 'What the model predicts'}</h3>
+      <p class="muted">${PT() ? 'O resultado mais provável de cada jogo, segundo o modelo.' : 'The most likely result of every match, according to the model.'}</p>
+      ${bracket(S, club, d, d.model, 'model')}
+      <p class="road-out">${PT()
+        ? `No cenário ideal, ${o(C)} termina em ${word(d.ideal.final)}. Pela previsão do modelo, termina em ${word(d.model.final)}.`
+        : `In the ideal scenario ${B(C)} finish ${word(d.ideal.final)}. On the model's forecast they finish ${word(d.model.final)}.`}</p>
+    </section>`;
 }
 
 // Lines for a match preview: what each result of this match means for Grêmio / Internacional.
+const GOAL = {
+  stay: { en: 'stay up', pt: 'escapar do rebaixamento' },
+  top12: { en: 'reach the Sul-Americana (top 12)', pt: 'chegar à Sul-Americana (top 12)' },
+  top6: { en: 'reach the Libertadores (top 6)', pt: 'chegar à Libertadores (top 6)' },
+  title: { en: 'win the title', pt: 'ser campeão' },
+};
+const chance = z => (z == null ? '–' : z >= 0.995 ? '100%' : z <= 0.005 ? '0%' : pct(z));
 export function stakesLines(S, m) {
   const out = [];
   for (const id of [GREMIO, INTER]) {
