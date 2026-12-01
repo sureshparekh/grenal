@@ -581,3 +581,30 @@ a.row:hover { background: var(--fill); }
   .tl-after { display: none; }
   .bk-pos { min-width: 40px; }
 }
+
+/* scenarios */
+.scn-ms { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 12px; }
+.scn-m { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; padding: 6px 10px; border-radius: 999px; background: var(--fill); color: var(--ink); text-decoration: none; box-shadow: inset 0 0 0 1px var(--hair); }
+.scn-m:hover { background: var(--fill-2); }
+.scn { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.scn-n { grid-column: 1 / -1; font-size: 10.5px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); }
+.scn-sub { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 3px; }
+.scn-sub li::first-letter { text-transform: uppercase; }
+.scn-i { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 12px; padding: 10px 12px; border-radius: 12px; background: var(--fill); font-size: 14px; line-height: 1.4; color: var(--ink-2); }
+.scn-i.model { box-shadow: inset 0 0 0 2px var(--accent); }
+.scn-c b { color: var(--ink); }
+.scn-o { font-size: 13px; font-weight: 700; padding: 4px 10px; border-radius: 999px; white-space: nowrap; background: var(--fill-2); color: var(--ink); text-align: center; }
+.scn-o.z-relegation { background: var(--z-relegation); color: #fff; }
+.scn-o.z-safe { background: color-mix(in srgb, var(--good) 22%, transparent); color: var(--good-ink); }
+.scn-o.z-sudamericana { background: var(--z-sudamericana); color: #fff; }
+.scn-o.z-libertadores, .scn-o.z-title { background: var(--z-libertadores); color: #fff; }
+.scn-o.z-goals { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--ink); white-space: normal; }
+.scn-tag { grid-column: 1 / -1; justify-self: start; font-size: 10.5px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
+.scn-rules { margin-top: 16px; }
+.scn-t { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.scn-t th, .scn-t td { padding: 6px 8px; text-align: right; border-bottom: 1px solid var(--hair); }
+.scn-t th { font-size: 11px; color: var(--ink-3); font-weight: 700; }
+.scn-t .l { text-align: left; }
+.scn-t td.team { display: flex; align-items: center; gap: 6px; }
+.scn-t tr.me td { background: color-mix(in srgb, var(--accent) 12%, transparent); font-weight: 700; }
+@media (max-width: 760px) { .scn-i { grid-template-columns: 1fr; } .scn-o { justify-self: start; } }

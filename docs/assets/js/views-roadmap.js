@@ -14,13 +14,13 @@ const B = s => `<b>${esc(s)}</b>`;
 const FEM = /Chapecoense|Ponte Preta|Portuguesa/i;
 const o = n => (FEM.test(n) ? `a ${B(n)}` : `o ${B(n)}`);
 const ZONES = LEAGUES.find(l => l.id === 'bra.1').zones;
-const zoneOf = r => ZONES.find(([a, b]) => r >= a && r <= b)?.[2] || null;
+export const zoneOf = r => ZONES.find(([a, b]) => r >= a && r <= b)?.[2] || null;
 const FAV = 0.75; // a side this likely to win keeps the win even in the ideal scenario
 const OPEN_ROUNDS = 2; // rounds shown expanded; later rounds start collapsed
 
 // ---------- table arithmetic ----------
 // Applies results one at a time to the table and returns the club's position after each (or only the last).
-function ranksAlong(rows, tb, results, club, lastOnly = false) {
+export function ranksAlong(rows, tb, results, club, lastOnly = false) {
   const tab = new Map(rows.map(r => [r.id, { id: r.id, pts: r.pts, w: r.w, gd: r.gd, gf: r.gf }]));
   const extra = {}, out = [];
   const rank = () => orderTable([...tab.values()], tb, { extra }).findIndex(x => x.id === club) + 1;
@@ -35,11 +35,11 @@ function ranksAlong(rows, tb, results, club, lastOnly = false) {
   });
   return lastOnly ? out[0] ?? rank() : out;
 }
-const probs = pr => (pr ? [pr.pH, pr.pD, pr.pA] : [1 / 3, 1 / 3, 1 / 3]);
-const argmax = v => v.indexOf(Math.max(...v));
-const kOf = ([h, a]) => (h > a ? 0 : h === a ? 1 : 2);
+export const probs = pr => (pr ? [pr.pH, pr.pD, pr.pA] : [1 / 3, 1 / 3, 1 / 3]);
+export const argmax = v => v.indexOf(Math.max(...v));
+export const kOf = ([h, a]) => (h > a ? 0 : h === a ? 1 : 2);
 // Most likely scoreline for a result (0 home win, 1 draw, 2 away win) from the model's score grid.
-function scoreFor(pr, k) {
+export function scoreFor(pr, k) {
   let best = null;
   (pr?.grid || []).forEach((row, h) => row.forEach((p, a) => {
     if ((k === 0 && h > a) || (k === 1 && h === a) || (k === 2 && h < a)) if (!best || p > best.p) best = { p, h, a };
@@ -135,7 +135,7 @@ function needText(S, club, n, sub) {
   };
   const goals = mg => {
     if (!mg) return '';
-    const by = mg.m > 1 ? (PT() ? ` por ${mg.m} gols ou mais` : ` by ${mg.m} or more goals`) : '';
+    const by = mg.m > 1 ? (PT() ? ` por ${mg.m} gols de diferença ou mais` : ` by ${mg.m} or more goals`) : (PT() ? ' por 1 gol de diferença ou mais' : ' by 1 goal or more');
     const sc = mg.g ? (PT() ? `${by ? ',' : ''} marcando pelo menos ${mg.g} gols` : `${by ? ',' : ''} scoring at least ${mg.g}`) : '';
     return by + sc;
   };
@@ -143,7 +143,9 @@ function needText(S, club, n, sub) {
   if (own) {
     const opp = side === 0 ? A : H, away = side === 2;
     if (ks.length === 1 && ks[0] === side) {
-      return PT() ? `vencer ${art(opp)} ${B(opp)}${away ? ' fora de casa' : ''}${goals(margin(side))}` : `beat ${B(opp)}${away ? ' away' : ''}${goals(margin(side))}`;
+      const mg = margin(side);
+      const by = mg ? goals(mg) : (PT() ? ' por qualquer placar (1 gol de diferença basta)' : ' by any score (a 1-goal win is enough)');
+      return PT() ? `vencer ${art(opp)} ${B(opp)}${away ? ' fora de casa' : ''}${by}` : `beat ${B(opp)}${away ? ' away' : ''}${by}`;
     }
     if (!ks.includes(2 - side)) return PT() ? `não perder para ${art(opp)} ${B(opp)}` : `avoid defeat against ${B(opp)}`;
     return PT() ? `um resultado contra ${art(opp)} ${B(opp)}` : `a result against ${B(opp)}`;
@@ -188,12 +190,13 @@ function needsParagraph(S, club, d) {
   const tail = miss.length
     ? (PT() ? ` O modelo prevê ${list(miss.map(n => `${B(T(n.f.h))} ${n.model[0]} x ${n.model[1]} ${B(T(n.f.a))}`))}, e com isso ${o(C)} termina em ${ordinal(fin)}.`
       : ` The model predicts ${list(miss.map(n => `${B(T(n.f.h))} ${n.model[0]}-${n.model[1]} ${B(T(n.f.a))}`))}, which would leave ${B(C)} ${ordinal(fin)}.`)
-    : (PT() ? ` A previsão do modelo cumpre tudo isso: ${o(C)} termina em ${ordinal(fin)}.` : ` The model's prediction meets all of this: ${B(C)} finish ${ordinal(fin)}.`);
+    : (PT() ? ` O modelo prevê ${list(d.needs.filter(n => n.f.h === club || n.f.a === club).map(n => `${B(T(n.f.h))} ${n.model[0]} x ${n.model[1]} ${B(T(n.f.a))}`)) || 'esses resultados'}, o que cumpre tudo isso: ${o(C)} termina em ${ordinal(fin)}.`
+      : ` The model predicts ${list(d.needs.filter(n => n.f.h === club || n.f.a === club).map(n => `${B(T(n.f.h))} ${n.model[0]}-${n.model[1]} ${B(T(n.f.a))}`)) || 'those results'}, which meets all of this: ${B(C)} finish ${ordinal(fin)}.`);
   return txt + tail;
 }
 
 // ---------- rendering ----------
-function zoneLabel(rank) {
+export function zoneLabel(rank) {
   if (rank === 1) return PT() ? 'Campeão' : 'Champions';
   const z = zoneOf(rank);
   return z ? t(z) : PT() ? 'Salvo' : 'Safe';
@@ -257,19 +260,20 @@ function timeline(S, club, d) {
 }
 
 // The roadmap section for one club's page.
-export function roadmapSection(S, club) {
+export function roadmapSection(S, club, extra = '') {
   const d = buildScenarios(S, club);
   if (!d) return '';
   const C = rawName(S.bra.teams, club);
   return `<section class="card glass analysis fade-in">
-      <div class="card-head"><div><p class="kicker">${PT() ? 'Caminho até o fim do campeonato' : 'Road to the end of the season'}</p>
+      <div class="card-head"><div><p class="kicker">${PT() ? 'Previsões até o fim do campeonato' : 'Predictions to the end of the season'}</p>
         <h2>${PT() ? `Onde ${o(C)} pode terminar` : `Where ${esc(C)} can finish`}</h2>
         <p>${PT()
           ? `Todos os jogos que faltam, na ordem. Depois de cada um, a posição ${FEM.test(C) ? 'da' : 'do'} ${esc(C)} na tabela: no cenário ideal (os resultados que mais ${FEM.test(C) ? 'a' : 'o'} ajudam) e na previsão do modelo (o resultado mais provável).`
           : `Every remaining match, in order. After each one, where ${esc(C)} would stand in the table: in the ideal scenario (the results that help them most) and on the model's prediction (the most likely result).`}</p></div></div>
-      <p class="road-out">${needsParagraph(S, club, d)}</p>
       ${timeline(S, club, d)}
+      <p class="road-out">${needsParagraph(S, club, d)}</p>
       <p class="muted">${PT() ? '★ favorito claro: mantém a vitória também no cenário ideal. Empates em pontos são decididos pelas regras da CBF: vitórias, saldo de gols, gols marcados, confronto direto e cartões.' : '★ clear favourite: keeps the win in the ideal scenario too. Clubs level on points are separated by the CBF rules: wins, goal difference, goals scored, head-to-head, then cards.'}</p>
+      ${extra}
     </section>`;
 }
 

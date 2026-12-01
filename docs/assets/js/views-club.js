@@ -6,6 +6,7 @@ import { esc, crest, teamName, rawName, formChips, tiles, matchCard, card, loadi
 import { matchInsight, stakesInsight, outlookInsight, formInsight, rivalryInsight, raceInsight, insightCard } from './insights.js';
 import { matchPreview, renderPreviewSummary, fmtWhen, recentResults } from './analysis.js';
 import { roadmapSection, stakesLines } from './views-roadmap.js';
+import { scenariosSection, rulesBlock } from './views-scenarios.js';
 import { getLang } from './i18n.js';
 
 const L2 = (en, pt) => (getLang() === 'pt' ? pt : en);
@@ -207,7 +208,8 @@ export function clubsView(S, arg = 'gremio') {
     <div class="grid" style="gap:16px">
       ${clubHeader(S, id)}
       ${pv ? renderPreviewSummary(pv, { title: L2('Next match', 'Próximo jogo'), sub: fmtWhen(nm), href: `#match/${encodeURIComponent(nm.lg || 'bra.1')}/${encodeURIComponent(nm.id)}` }) : ''}
-      ${roadmapSection(S, id)}
+      ${roadmapSection(S, id, rulesBlock(S, id))}
+      ${scenariosSection(S, id)}
       ${insightCard(L2('Season analysis', 'Análise da temporada'), clubInsightItems(S, id))}
       ${card(esc(t('seasonOutlook')), res?.sim ? esc(tf('seasonOutlookSub', { n: num(res.sim.sims), left: res.remaining?.[id] ?? '' })) : '', outlookTiles(S, id))}
       <div class="grid g2">${matchSection(S, 'upcoming', [id])}${matchSection(S, 'previous', [id])}</div>
