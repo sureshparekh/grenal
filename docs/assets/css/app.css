@@ -531,6 +531,11 @@ a.row:hover { background: var(--fill); }
 .tl-row { padding: 6px 10px; border-radius: 10px; min-height: 40px; }
 .tl-row.mine { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 3px 0 0 var(--accent); }
 .tl-start { color: var(--ink-2); }
+.tl-row.link { color: inherit; text-decoration: none; cursor: pointer; transition: background .15s; }
+.tl-row.link:hover { background: var(--fill); }
+.tl-row.mine.link:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+.tl-row.link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tl-go { margin-left: auto; color: var(--ink-3); font-size: 16px; }
 .tl-round { border-top: 1px solid var(--hair); }
 .tl-sum { list-style: none; cursor: pointer; padding: 10px; border-radius: 10px; }
 .tl-sum::-webkit-details-marker { display: none; }

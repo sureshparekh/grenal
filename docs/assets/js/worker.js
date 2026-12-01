@@ -7,6 +7,7 @@
 import { Engine } from './features.js';
 import { predictGoals, explainGoals, scoreMatrix, summarise, liveDistribution } from './ml.js';
 import { simulateSeason } from './model.js';
+import { tiebreakData } from './rules.js';
 
 const DAY = 864e5;
 let assets = null;
@@ -174,7 +175,8 @@ export async function run(p) {
       const recFx = new Set(sorted.map(f => f.id));
       const sim = simulateSeason({ rho }, table.map(r => ({ id: r.id, pts: r.pts, w: r.w, gd: r.gd, gf: r.gf })), fixtures,
         { sims: p.sims || 10000, track: p.track || [], safetyRank: p.zones?.find(z => z[2] === 'relegation')?.[0], lambdas,
-          record: { fixtures: [...recFx], teams: p.track || [] } });
+          record: { fixtures: [...recFx], teams: p.track || [] },
+          tiebreak: String(p.lg).startsWith('bra.') ? tiebreakData(p.matches, p.season, ids) : null });
       res.scenarios = scenarios(sim.records, sorted, p.track || [], p.zones || [], table.length, Object.fromEntries(table.map(r => [r.id, r.pts])));
       res.sim = { sims: sim.sims, teams: {}, trajectories: sim.trajectories, safety: sim.safety, conditional: {}, finishAbove: sim.finishAbove };
       for (const [id, v] of Object.entries(sim.teams)) res.sim.teams[id] = { ...v, zones: zoneProbs(v.pos, p.zones) };

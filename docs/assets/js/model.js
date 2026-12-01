@@ -1,6 +1,7 @@
 // Match-outcome model: time-weighted Dixon–Coles Poisson with ridge priors,
 // optional club home advantage / shots-on-target blending, and Monte Carlo season simulation.
 // Pure functions only — runs in the browser (Web Worker) and in Node (scripts/backtest.mjs).
+import { orderTable, addH2h } from './rules.js';
 
 const DAY = 86400000;
 const MAX_GOALS = 10;
@@ -255,7 +256,9 @@ function sampleDist(dist, r) {
 // with per-simulation team-strength noise; `dist` (live score distribution) is sampled for matches in play.
 // record: { fixtures: [ids], teams: [ids] } keeps, per simulation, each listed fixture's result (0 home win, 1 draw, 2 away win)
 // and each listed team's final position, so scenarios ("if X win and Y lose…") can be read off afterwards.
-export function simulateSeason(model, table, fixtures, { sims = 10000, seed = 7, track = [], safetyRank = 0, lambdas = null, noise = 0.07, record = null } = {}) {
+// tiebreak: league tie-break data (rules.js tiebreakData); when given, the table is ordered by the full rules
+// (wins, goal difference, goals scored, head-to-head, cards), otherwise by wins, goal difference, goals scored.
+export function simulateSeason(model, table, fixtures, { sims = 10000, seed = 7, track = [], safetyRank = 0, lambdas = null, noise = 0.07, record = null, tiebreak = null } = {}) {
   const r = rng(seed);
   const ids = table.map(t => t.id), N = ids.length, idx = new Map(ids.map((id, i) => [id, i]));
   const posCount = ids.map(() => new Float64Array(N));
@@ -288,6 +291,7 @@ export function simulateSeason(model, table, fixtures, { sims = 10000, seed = 7,
       ha[i] = R.ha || 0;
     }
     const seq = trackIdx.map(() => []);
+    const simH2h = tiebreak ? {} : null;
     for (let fi = 0; fi < fx.length; fi++) {
       const f = fx[fi];
       const hi = idx.get(f.h), ai = idx.get(f.a);
@@ -304,13 +308,15 @@ export function simulateSeason(model, table, fixtures, { sims = 10000, seed = 7,
       if (x > y) { pts[hi] += 3; w[hi]++; } else if (x < y) { pts[ai] += 3; w[ai]++; } else { pts[hi]++; pts[ai]++; }
       if (fxSlot.has(fi)) recOut[s * recF.length + fxSlot.get(fi)] = x > y ? 0 : x === y ? 1 : 2;
       gd[hi] += x - y; gd[ai] += y - x; gf[hi] += x; gf[ai] += y;
+      if (simH2h) addH2h(simH2h, f.h, f.a, x, y);
       trackIdx.forEach((ti, k) => {
         if (ti === hi || ti === ai) seq[k].push(pts[ti]);
         if (fi === firstFx[k]) { const g = ti === hi ? x - y : y - x; nextRes[k] = g > 0 ? 'W' : g === 0 ? 'D' : 'L'; }
       });
     }
-    const order = ids.map((_, i) => i).sort((p, q) =>
-      pts[q] - pts[p] || w[q] - w[p] || gd[q] - gd[p] || gf[q] - gf[p] || r() - 0.5);
+    const order = tiebreak
+      ? orderTable(ids.map((id, i) => ({ id, i, pts: pts[i], w: w[i], gd: gd[i], gf: gf[i] })), tiebreak, { extra: simH2h, lots: () => r() - 0.5 }).map(x => x.i)
+      : ids.map((_, i) => i).sort((p, q) => pts[q] - pts[p] || w[q] - w[p] || gd[q] - gd[p] || gf[q] - gf[p] || r() - 0.5);
     order.forEach((ti, pos) => { posCount[ti][pos]++; });
     if (recT.length) { const rk = new Int32Array(N); order.forEach((ti, pos) => { rk[ti] = pos + 1; }); recT.forEach((ti, k) => { recRank[s * recT.length + k] = rk[ti]; recPts[s * recT.length + k] = pts[ti]; }); }
     if (safetyRank > 1) safety.push(pts[order[safetyRank - 2]]);

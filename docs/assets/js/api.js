@@ -98,6 +98,7 @@ export function normEvent(e, teams, leagueId) {
   const name = st.type?.name || '';
   const sot = x => { const s = (x.statistics || []).find(s => s.name === 'shotsOnTarget'); return s ? +s.displayValue : null; };
   const reds = id => (c.details || []).filter(x => x.redCard && x.team?.id === id).length;
+  const yels = id => (c.details || []).filter(x => x.yellowCard && x.team?.id === id).length;
   return {
     id: e.id, date: e.date, lg: e.league?.slug || leagueId,
     lgName: e.league?.abbreviation || e.league?.name || null,
@@ -110,6 +111,7 @@ export function normEvent(e, teams, leagueId) {
     hst: sot(h), ast: sot(a),
     neutral: !!c.neutralSite, venue: c.venue?.fullName || '', city: c.venue?.address?.city || '',
     round: e.week?.number ?? null, redH: reds(h.team.id), redA: reds(a.team.id),
+    yelH: yels(h.team.id), yelA: yels(a.team.id),
     // Team match stats (shots, possession, corners…) used by the feature engine.
     ts: Object.fromEntries(c.competitors.map(x => [x.team.id, Object.fromEntries((x.statistics || []).map(s => [s.name, +s.displayValue]))])),
   };
