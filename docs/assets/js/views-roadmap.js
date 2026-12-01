@@ -68,23 +68,54 @@ function goalSection(S, club, g, scn) {
   const usefulRivals = rivals.filter(x => x.set.length < 3);
 
   // ---------- 1. ideal scenario ----------
-  const ownCards = own.map(pth => {
-    const [, d, l] = pth.r, opp = T(pth.home ? pth.a : pth.h);
-    const need = d.z <= 0.005 && l.z <= 0.005 ? (PT() ? `<b>Precisa vencer.</b> Empate ou derrota encerra as chances.` : `<b>Must win.</b> A draw or a defeat ends their chances.`)
-      : l.z <= 0.005 ? (PT() ? `<b>Precisa pelo menos empatar</b> com ${o(opp)}.` : `<b>Need at least a draw</b> against ${B(opp)}.`)
-        : (PT() ? `<b>Ideal: vencer</b> ${o(opp)}.` : `<b>Ideal: beat</b> ${B(opp)}.`);
-    return matchCard(S, pth, { needText: need, highlight: [club], chips: null });
-  }).join('');
-  const rivalCards = usefulRivals.map(x => matchCard(S, x.f, {
-    needText: `${PT() ? 'Ajuda se' : 'Helps if'} ${eventText(x.f, x.set, T, true)}.`,
-    highlight: x.set.length === 1 ? [x.set[0] === 0 ? x.f.h : x.set[0] === 2 ? x.f.a : null] : x.set.includes(0) && !x.set.includes(2) ? [x.f.h] : x.set.includes(2) && !x.set.includes(0) ? [x.f.a] : [],
-  })).join('');
   let bestZ = null;
   if (g.joint && usefulRivals.length >= 2 && single) {
     let n = 0, h = 0;
     for (const a of usefulRivals[0].set) for (const b of usefulRivals[1].set) { const c = g.joint[0][a][b]; n += c.n; h += (c.z || 0) * c.n; }
     bestZ = n >= 30 ? h / n : null;
   }
+  // Qualification path: own match(es) → helpful rival results → outcome, each step with a side branch.
+  const P0 = S.braRes.preds || {};
+  const steps = [];
+  for (const pth of own) {
+    const [w, d, l] = pth.r, pr = P0[pth.id], pw = pr ? (pth.home ? pr.pH : pr.pA) : w.p;
+    const mustWin = d.z <= 0.005 && l.z <= 0.005;
+    const elseZ = (d.p + l.p) ? ((d.z || 0) * d.p + (l.z || 0) * l.p) / (d.p + l.p) : null;
+    steps.push({ f: pth, hl: club, label: PT() ? `${C} vence` : `${C} win`, p: pw,
+      branch: mustWin ? (PT() ? 'Empate ou derrota: fim das chances' : 'Draw or defeat: chances over') : `${PT() ? 'Sem vitória' : 'No win'}: ${chance(elseZ)}`, bad: mustWin });
+  }
+  for (const x of usefulRivals.slice(0, 2)) {
+    const pr = P0[x.f.id], probs = pr ? [pr.pH, pr.pD, pr.pA] : [1 / 3, 1 / 3, 1 / 3];
+    const pGood = x.set.reduce((t, k) => t + probs[k], 0), badSet = [0, 1, 2].filter(k => !x.set.includes(k));
+    const pBad = badSet.reduce((t, k) => t + probs[k], 0);
+    const zBad = pBad ? badSet.reduce((t, k) => t + (x.v[k] < 0 ? 0 : x.v[k]) * probs[k], 0) / pBad : null;
+    const hlId = x.set.length === 1 ? (x.set[0] === 0 ? x.f.h : x.set[0] === 2 ? x.f.a : null) : !x.set.includes(2) ? x.f.h : !x.set.includes(0) ? x.f.a : null;
+    steps.push({ f: x.f, hl: hlId, label: eventText(x.f, x.set, T, true).replace(/<[^>]+>/g, ''), p: pGood,
+      branch: `${PT() ? 'Se não' : 'If not'}: ${chance(zBad)}`, bad: zBad != null && zBad <= 0.2 });
+  }
+  let pathP = null;
+  if (single && g.joint && usefulRivals.length >= 2) {
+    const tot = g.joint.flat(2).reduce((t, c) => t + c.n, 0);
+    let n = 0;
+    for (const a2 of usefulRivals[0].set) for (const b2 of usefulRivals[1].set) n += g.joint[0][a2][b2].n;
+    pathP = n / tot;
+  }
+  const pathHtml = `<div class="qpath" role="img" aria-label="${esc(PT() ? 'Caminho para o objetivo' : 'Path to the target')}">
+    ${steps.map((st, i) => `<div class="qstep">
+        <div class="qnode">
+          <span class="qnum">${i + 1}</span>
+          <div class="qteams">${crest(S.bra.teams, st.f.h, 'sm')}<span>${esc(T(st.f.h))} ${PT() ? 'x' : 'v'} ${esc(T(st.f.a))}</span>${crest(S.bra.teams, st.f.a, 'sm')}</div>
+          <div class="qneed">${st.hl ? crest(S.bra.teams, st.hl, 'sm') : ''}<b>${esc(st.label)}</b><span class="qp">${st.p != null ? pct(st.p) : ''}</span></div>
+          <div class="qbranch ${st.bad ? 'bad' : 'mid'}">↳ ${esc(st.branch)}</div>
+        </div>
+        <span class="qarrow" aria-hidden="true">→</span>
+      </div>`).join('')}
+    <div class="qend ${bestZ != null && bestZ >= 0.95 ? 'good' : 'mid'}">
+      <span class="qend-t">${esc(done.toUpperCase())}</span>
+      <b>${chance(bestZ ?? (single ? own[0].r[0].z : g.p))}</b>
+      ${pathP != null ? `<span class="qend-p">${PT() ? 'chance deste caminho' : 'chance of this path'}: ${pct(pathP)}</span>` : ''}
+    </div>
+  </div>`;
   const story = [];
   if (single) {
     const [w, d, l] = own[0].r;
@@ -97,7 +128,7 @@ function goalSection(S, club, g, scn) {
   const ideal = `<section class="card glass analysis fade-in">
       <div class="card-head"><div><p class="kicker">${esc(PT() ? G.titlePt : G.titleEn)} · ${PT() ? 'cenário ideal' : 'ideal scenario'}</p><h2>${PT() ? `O que precisa acontecer para ${o(C)} ${aim}` : `What has to happen for ${esc(C)} to ${aim}`}</h2></div></div>
       ${story.map(s => `<p>${s}</p>`).join('')}
-      <div class="rm-grid">${ownCards}${rivalCards}</div>
+      ${pathHtml}
       ${bestZ != null ? `<p class="road-out">${PT() ? `Com todos esses resultados, ${o(C)} fica ${done} em ${chance(bestZ)} das simulações.` : `With all of these results, ${B(C)} are ${done} in ${chance(bestZ)} of simulations.`}</p>` : ''}
       <p class="muted">${PT() ? `Tudo se decide até ${day(own[own.length - 1].date)}.` : `It will all be decided by ${day(own[own.length - 1].date)}.`}</p>
     </section>`;
